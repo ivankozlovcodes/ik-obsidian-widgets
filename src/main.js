@@ -237,6 +237,8 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.loadedSiblingPaths = [];
     this.widgets = new Map();
     this.widgetLoadErrors = new Map();
+    this.commands = new Map();
+    this.commandLoadErrors = new Map();
     this.extensionLoadErrors = new Map();
     this.extensionSettingsSections = [];
     this.extensionPropertyDefs = [];
@@ -309,6 +311,7 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.lib = createLib(this);
 
     this.loadWidgets(pluginDir, loadSibling);
+    this.loadCommands(pluginDir, loadSibling);
     this.loadExtensions(pluginDir, loadSibling);
     if (this.extensionSettingsSections.length > 0) {
       this.settings = fillFromDefaults(
@@ -459,6 +462,49 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.loadWidgetsFromDir(path.join(pluginDir, "widgets"), "widgets", loadSibling);
   }
 
+  registerCommandModule(mod, fallbackStem = "") {
+    if (!mod || typeof mod !== "object") {
+      throw new Error("command module must export an object");
+    }
+    const id = String(mod.id || "").trim();
+    if (!id) throw new Error("command module is missing string id");
+    if (typeof mod.run !== "function") throw new Error(`command "${id}" is missing run(plugin, opts) function`);
+    const entry = { ...mod, id, name: String(mod.name || id) };
+    this.commands.set(id, entry);
+    this.addCommand({
+      id,
+      name: entry.name,
+      callback: () => entry.run(this),
+    });
+    if (fallbackStem) this.commandLoadErrors.delete(fallbackStem);
+    this.commandLoadErrors.delete(id);
+  }
+
+  loadCommands(pluginDir, loadSibling) {
+    this.commands.clear();
+    this.commandLoadErrors.clear();
+    const relDir = "commands";
+    const dirAbs = path.join(pluginDir, relDir);
+    const names = new Set(bundledNames(relDir).filter((name) => !name.includes("/")));
+    try {
+      for (const name of fs.readdirSync(dirAbs)) names.add(name);
+    } catch {
+      // No commands folder on disk.
+    }
+    const entries = [...names]
+      .filter((name) => name.endsWith(".js") && !name.startsWith("."))
+      .sort((a, b) => a.localeCompare(b));
+    for (const filename of entries) {
+      const stem = filename.replace(/\.js$/i, "").toLowerCase();
+      try {
+        const mod = loadSibling(path.join(relDir, filename));
+        this.registerCommandModule(mod, stem);
+      } catch (err) {
+        this.commandLoadErrors.set(stem, err?.message || String(err));
+      }
+    }
+  }
+
   loadExtensions(pluginDir, loadSibling) {
     this.extensionLoadErrors.clear();
     const extRoot = path.join(pluginDir, "extensions");
@@ -503,7 +549,12 @@ class IkWidgetsPlugin extends obsidian.Plugin {
             loadSibling,
             wrapWidget
           ),
-        registerCommand: (cmd) => this.addCommand(cmd),
+        registerCommand: (cmd) => {
+          if (cmd && cmd.id && typeof cmd.run === "function") {
+            this.commands.set(cmd.id, cmd);
+          }
+          return this.addCommand(cmd);
+        },
         registerKind: (def) => this.lib.registerKind(def),
         registerProperty: (def) => {
           this.lib.registerProperty(def);
@@ -742,6 +793,8 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     if (this.activeBlocks) this.activeBlocks.clear();
     if (this.widgets) this.widgets.clear();
     if (this.widgetLoadErrors) this.widgetLoadErrors.clear();
+    if (this.commands) this.commands.clear();
+    if (this.commandLoadErrors) this.commandLoadErrors.clear();
     if (this.lib) this.lib.clearCaches();
     this.clearSiblingCache();
   }
