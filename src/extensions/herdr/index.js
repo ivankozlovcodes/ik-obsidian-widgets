@@ -11,8 +11,6 @@ const HERDR_BINS = [
   "/Applications/Herdr.app/Contents/MacOS/Herdr",
 ];
 const BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const LEGACY_LAUNCHER_RE = /^_\/[^/]+\/scripts\/open-in-herdr\.js$/;
-const NEW_LAUNCHER_PATH = "_/scripts/open-in-herdr.js";
 
 function findBin(candidates) {
   for (const c of candidates) {
@@ -42,7 +40,6 @@ function runCmd(bin, args, timeout = 5000) {
 function createEmptyAgentsSettings() {
   return {
     enabled: false,
-    launcherScript: "",
     agentName: "",
     agentLabel: "",
     promptPrefix: "",
@@ -111,38 +108,15 @@ function parseMachinesText(text) {
 }
 
 function register(api) {
-  const { plugin, app, obsidian, W } = api;
+  const { plugin, obsidian, W } = api;
   const { Setting } = obsidian;
+  const { launchHerdr } = api.loadFile("launcher.js");
 
   const agentsEnabled = () => Boolean(plugin.settings?.agents?.enabled);
 
-  // 1. Map note, status check, and file-watch hook
-  api.registerMapNote("launcher_script", (s) => (s?.agents?.enabled ? s?.agents?.launcherScript || "" : ""));
-  api.registerStatusCheck((s, { issues, fileExists, normRel }) => {
-    if (!s?.agents?.enabled) return;
-    const ls = normRel(s.agents?.launcherScript || "");
-    if (!ls) {
-      issues.push({
-        source: "launcher_script",
-        path: "",
-        reason: "Set Launcher script in Settings -> ik/widgets -> Agent sessions",
-      });
-    } else if (!fileExists(ls)) {
-      issues.push({
-        source: "launcher_script",
-        path: ls,
-        reason: `Launcher script not found (${ls}). Fix in Settings -> ik/widgets -> Agent sessions`,
-      });
-    }
-  });
-  api.registerRelevantFileCheck((file, s) => {
-    const launcher = s?.agents?.launcherScript || "";
-    return Boolean(launcher && file?.path === launcher);
-  });
-
-  // 2. Agent sessions & launcher provider (W.agents)
+  // 1. Agent sessions & launcher provider (W.agents)
   api.registerAgentsProvider({
-    available: () => agentsEnabled() && Boolean(W.map.note("launcher_script")),
+    available: () => agentsEnabled(),
     label: "Herdr",
     emptyMessage: () => {
       const label = String(plugin.settings?.agents?.agentLabel || "").trim();
@@ -225,44 +199,46 @@ function register(api) {
       return { ok: true, reason: "" };
     },
 
-    async launch(vars = {}) {
+    async launch(vars = {}, opts = {}) {
       if (!agentsEnabled()) {
         return { ok: false, error: "Agent sessions are off (Settings -> ik/widgets -> Agent sessions)" };
       }
-      const scriptRel = W.map.note("launcher_script");
-      if (!scriptRel) {
-        return { ok: false, error: "Set Launcher script in Settings -> ik/widgets -> Agent sessions." };
-      }
-      const resolved = W.resolveVaultAbs(scriptRel);
-      if (!resolved) {
-        return { ok: false, error: `Launcher script path must stay inside the vault (${scriptRel}).` };
-      }
       try {
-        if (!fs.existsSync(resolved.abs)) {
-          return { ok: false, error: `Launcher script not found at ${resolved.clean}` };
-        }
-        const nodeRequire =
-          (typeof window !== "undefined" && typeof window.require === "function" && window.require) || require;
-        if (nodeRequire.cache && typeof nodeRequire.resolve === "function") {
-          try {
-            delete nodeRequire.cache[nodeRequire.resolve(resolved.abs)];
-          } catch {
-            // Ignore cache miss.
-          }
-        }
-        const fn = nodeRequire(resolved.abs);
-        const NoticeCtor = obsidian?.Notice || (typeof Notice !== "undefined" ? Notice : function () {});
-        const obsidianMod = obsidian ? { ...obsidian, Notice: NoticeCtor } : { Notice: NoticeCtor };
-        return await fn({
-          app,
-          quickAddApi: app.plugins?.plugins?.quickadd?.api,
-          obsidian: obsidianMod,
-          variables: vars,
-          agentsConfig: plugin.settings?.agents || createEmptyAgentsSettings(),
-        });
+        return await launchHerdr(plugin, vars, opts);
       } catch (e) {
         return { ok: false, error: e?.message || String(e) };
       }
+    },
+  });
+
+  // 2. Commands (gated on Agent sessions enabled)
+  const runHerdrOpen = (p, opts = {}) => {
+    if (!agentsEnabled()) return { ok: false, error: "Agent sessions are off (Settings -> ik/widgets -> Agent sessions)" };
+    return launchHerdr(p, { ...(opts.variables || {}), mode: opts.variables?.mode || "open" }, opts);
+  };
+  const runHerdrComments = (p, opts = {}) => {
+    if (!agentsEnabled()) return { ok: false, error: "Agent sessions are off (Settings -> ik/widgets -> Agent sessions)" };
+    return launchHerdr(p, { ...(opts.variables || {}), mode: "comments" }, opts);
+  };
+
+  api.registerCommand({
+    id: "herdr-open",
+    name: "Open in Herdr",
+    run: runHerdrOpen,
+    checkCallback: (checking) => {
+      if (!agentsEnabled()) return false;
+      if (!checking) runHerdrOpen(plugin);
+      return true;
+    },
+  });
+  api.registerCommand({
+    id: "herdr-address-comments",
+    name: "Address comments in Herdr",
+    run: runHerdrComments,
+    checkCallback: (checking) => {
+      if (!agentsEnabled()) return false;
+      if (!checking) runHerdrComments(plugin);
+      return true;
     },
   });
 
@@ -276,13 +252,12 @@ function register(api) {
       if (!s.agents) s.agents = createEmptyAgentsSettings();
       s.agents.enabled = Boolean(val);
     },
-    status: (s, tab) => {
+    status: (s) => {
       if (!s.agents?.enabled) return { tone: "muted", label: "Off" };
-      const ls = W.normRel(s.agents.launcherScript || "");
-      return ls && tab.fileExists(ls) ? { tone: "ok", label: "On" } : { tone: "warn", label: "Needs setup" };
+      const hasCmd = Array.isArray(s.agents.agentCommand) && s.agents.agentCommand.length > 0;
+      return hasCmd ? { tone: "ok", label: "On" } : { tone: "warn", label: "Needs setup" };
     },
     searchItems: [
-      { id: "agents.launcherScript", label: "Launcher script", desc: "Script inside the vault that opens a note in a Herdr session." },
       { id: "agents.agentName", label: "Agent name", desc: "Name of the agent to track in Herdr. Leave blank to show every active agent." },
       { id: "agents.agentLabel", label: "Agent label", desc: 'Word shown in empty-state messages, such as "No <word> agents working".' },
       { id: "agents.promptPrefix", label: "Prompt prefix", desc: "Text placed before the note path when starting an agent, such as a slash command." },
@@ -299,7 +274,6 @@ function register(api) {
         const ag = raw.agents;
         settings.agents = {
           enabled: Boolean(ag.enabled),
-          launcherScript: typeof ag.launcherScript === "string" ? W.normRel(ag.launcherScript) : "",
           agentName: typeof ag.agentName === "string" ? ag.agentName.trim() : "",
           agentLabel: typeof ag.agentLabel === "string" ? ag.agentLabel.trim() : "",
           promptPrefix: typeof ag.promptPrefix === "string" ? ag.promptPrefix.trim() : "",
@@ -310,51 +284,24 @@ function register(api) {
           machines: normalizeMachines(ag.machines),
         };
       } else if (raw && raw.workTools && typeof raw.workTools === "object") {
-        const wt = raw.workTools;
-        let ls = typeof wt.launcherScript === "string" ? W.normRel(wt.launcherScript) : "";
-        if (LEGACY_LAUNCHER_RE.test(ls)) ls = NEW_LAUNCHER_PATH;
         settings.agents = {
           ...createEmptyAgentsSettings(),
-          enabled: Boolean(wt.enabled),
-          launcherScript: ls,
+          enabled: Boolean(raw.workTools.enabled),
         };
       } else {
         settings.agents = createEmptyAgentsSettings();
       }
     },
 
-    applyRename(settings, oldPath, newPath, rewritePath) {
-      if (!settings.agents) return false;
-      const nextLauncher = rewritePath(settings.agents.launcherScript, oldPath, newPath);
-      if (nextLauncher !== settings.agents.launcherScript) {
-        settings.agents.launcherScript = nextLauncher;
-        return true;
-      }
-      return false;
-    },
-
     countChanged(before, after, cmp) {
-      for (const k of ["enabled", "launcherScript", "agentName", "agentLabel", "promptPrefix", "model", "models", "agentCommand", "agentBinaries", "machines"]) {
+      for (const k of ["enabled", "agentName", "agentLabel", "promptPrefix", "model", "models", "agentCommand", "agentBinaries", "machines"]) {
         cmp(before.agents?.[k], after.agents?.[k]);
       }
     },
 
-    render(drawerEl, tab, opts = {}) {
+    render(drawerEl, tab) {
       const s = plugin.settings;
       if (!s.agents) s.agents = createEmptyAgentsSettings();
-      const refreshStatus = typeof opts.refreshStatus === "function" ? opts.refreshStatus : () => {};
-
-      tab.renderFilePickerRow(
-        drawerEl,
-        "Launcher script",
-        "Script inside the vault that opens a note in a Herdr session.",
-        () => s.agents.launcherScript,
-        (val) => { s.agents.launcherScript = val; },
-        () => tab.listScriptPaths(),
-        () => refreshStatus(),
-        "Script not found",
-        { anchorId: "agents.launcherScript" }
-      );
 
       const textFields = [
         ["agentName", "Agent name", "Name of the agent to track in Herdr. Leave blank to show every active agent.", "Any agent"],
