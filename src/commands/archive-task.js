@@ -1,6 +1,6 @@
 "use strict";
 
-const { notify, getPrompts, ensureFolder, normalizeStatusStr, isTFile } = require("../command-utils.js");
+const { notify, getPrompts, ensureFolder, normalizeStatusStr, isTFile, isInvalidName } = require("../command-utils.js");
 
 function todayISO(date = new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
@@ -12,7 +12,8 @@ function extractProjectSlugFromLink(rawProject, projectRoots) {
   const match = rawProject.match(/\[\[([^\]|#]+)/);
   const target = (match ? match[1] : rawProject).trim().replace(/^\/+|\/+$/g, "");
   const parts = target.split("/");
-  return parts.length >= 2 && projectRoots.has(parts[0]) ? parts[1] : "";
+  const slug = parts.length >= 2 && projectRoots.has(parts[0]) ? parts[1] : "";
+  return slug === "." || slug === ".." || isInvalidName(slug) ? "" : slug;
 }
 
 function isUnderFolder(filePath, folderPath) {
@@ -183,19 +184,19 @@ async function run(plugin, opts = {}) {
   const shouldStampCompletedAt = finalLower === doneLower && Boolean(fmKeys.completedAt);
   const shouldClearBlocker = terminalLower.has(finalLower) && Boolean(fmKeys.blocker);
 
+  const destFolder = destPath.slice(0, destPath.lastIndexOf("/"));
+  await ensureFolder(app, destFolder);
+  if (app.vault.getAbstractFileByPath(destPath)) {
+    notify(plugin, `Archive Task: Destination already exists: ${destPath}`, 6000);
+    return;
+  }
+
   if (targetStatus !== null || shouldStampCompletedAt || shouldClearBlocker) {
     await app.fileManager.processFrontMatter(taskFile, (fm) => {
       if (targetStatus !== null && fmKeys.status) fm[fmKeys.status] = targetStatus;
       if (shouldStampCompletedAt && !fm[fmKeys.completedAt]) fm[fmKeys.completedAt] = todayISO();
       if (shouldClearBlocker && fm[fmKeys.blocker]) fm[fmKeys.blocker] = "";
     });
-  }
-
-  const destFolder = destPath.slice(0, destPath.lastIndexOf("/"));
-  await ensureFolder(app, destFolder);
-  if (app.vault.getAbstractFileByPath(destPath)) {
-    notify(plugin, `Archive Task: Destination already exists: ${destPath}`, 6000);
-    return;
   }
 
   await app.fileManager.renameFile(taskFile, destPath);

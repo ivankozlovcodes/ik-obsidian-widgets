@@ -21,18 +21,18 @@ function installLinkSuggestionFilter(plugin) {
   const original = cache.getLinkSuggestions;
   if (typeof original !== "function") return () => {};
   const wasOwn = Object.prototype.hasOwnProperty.call(cache, "getLinkSuggestions");
-  let active = true;
+  let current = plugin; // Dropped on unload so a wrapper kept by another plugin does not hold the plugin.
   const folderExists = (p) => {
-    const f = plugin.app.vault.getAbstractFileByPath(p);
+    const f = current.app.vault.getAbstractFileByPath(p);
     return Boolean(f) && Array.isArray(f.children);
   };
   const patched = function (...args) {
     const items = original.apply(this, args);
-    return active ? filterLinkSuggestions(items, plugin.settings && plugin.settings.links, folderExists) : items;
+    return current ? filterLinkSuggestions(items, current.settings && current.settings.links, folderExists) : items;
   };
   cache.getLinkSuggestions = patched;
   return () => {
-    active = false;
+    current = null;
     if (cache.getLinkSuggestions !== patched) return; // Someone wrapped it after us: stay as a pass-through.
     if (wasOwn) cache.getLinkSuggestions = original;
     else delete cache.getLinkSuggestions;

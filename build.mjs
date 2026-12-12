@@ -42,7 +42,9 @@ parts.push(`const join = (from, id) => {
   }
   return segs.join("/");
 };`);
-parts.push(`const load = (rel) => {
+parts.push(`const load = (asked) => {
+  const rel = [asked, asked + ".js", asked + "/index.js"].find(has);
+  if (!rel) throw new Error("ik/widgets: no bundled module " + asked);
   if (cache[rel]) return cache[rel].exports;
   const module = (cache[rel] = { exports: {} });
   const localRequire = (id) => (id.startsWith(".") ? load(join(rel, id)) : require(id));

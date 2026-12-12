@@ -16,6 +16,21 @@ function bundledNames(relDir) {
   return Object.keys(BUNDLE.modules).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
 }
 
+// Module files of one folder: bundled files first, then files that exist only
+// on disk (a widget or command added by hand).
+function listModuleFiles(relDir, dirAbs) {
+  const isModule = (name) => name.endsWith(".js") && !name.startsWith(".");
+  const byName = (a, b) => a.localeCompare(b);
+  const bundled = new Set(bundledNames(relDir).filter((name) => !name.includes("/") && isModule(name)));
+  let onDisk = [];
+  try {
+    onDisk = fs.readdirSync(dirAbs).filter((name) => isModule(name) && !bundled.has(name));
+  } catch {
+    // No such folder on disk.
+  }
+  return { entries: [...[...bundled].sort(byName), ...onDisk.sort(byName)], bundled };
+}
+
 const BLOCKED_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 // Shared defaults ship with the plugin in defaults.json. A vault's data.json
@@ -432,21 +447,16 @@ class IkWidgetsPlugin extends obsidian.Plugin {
   }
 
   loadWidgetsFromDir(dirAbs, relDir, loadSibling, wrapWidget = null) {
-    // Bundled widgets first; a file on disk adds a widget the bundle lacks.
-    const names = new Set(bundledNames(relDir).filter((name) => !name.includes("/")));
-    try {
-      for (const name of fs.readdirSync(dirAbs)) names.add(name);
-    } catch {
-      // No such folder on disk.
-    }
-    const entries = [...names]
-      .filter((name) => name.endsWith(".js") && !name.startsWith("."))
-      .sort((a, b) => a.localeCompare(b));
+    const { entries, bundled } = listModuleFiles(relDir, dirAbs);
+    const bundledIds = new Set();
 
     for (const filename of entries) {
       const stem = filename.replace(/\.js$/i, "").toLowerCase();
       try {
         let mod = loadSibling(path.join(relDir, filename));
+        const id = String(mod?.id || "").trim().toLowerCase();
+        if (bundled.has(filename)) bundledIds.add(id);
+        else if (bundledIds.has(id)) continue; // A leftover file on disk never replaces a bundled widget.
         if (typeof wrapWidget === "function") mod = wrapWidget(mod, stem);
         this.registerWidgetModule(mod, stem);
       } catch (err) {
@@ -474,7 +484,11 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.addCommand({
       id,
       name: entry.name,
-      callback: () => entry.run(this),
+      callback: () => {
+        Promise.resolve()
+          .then(() => entry.run(this))
+          .catch((err) => new obsidian.Notice(`${entry.name}: ${err?.message || err}`, 6000));
+      },
     });
     if (fallbackStem) this.commandLoadErrors.delete(fallbackStem);
     this.commandLoadErrors.delete(id);
@@ -485,19 +499,15 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.commandLoadErrors.clear();
     const relDir = "commands";
     const dirAbs = path.join(pluginDir, relDir);
-    const names = new Set(bundledNames(relDir).filter((name) => !name.includes("/")));
-    try {
-      for (const name of fs.readdirSync(dirAbs)) names.add(name);
-    } catch {
-      // No commands folder on disk.
-    }
-    const entries = [...names]
-      .filter((name) => name.endsWith(".js") && !name.startsWith("."))
-      .sort((a, b) => a.localeCompare(b));
+    const { entries, bundled } = listModuleFiles(relDir, dirAbs);
+    const bundledIds = new Set();
     for (const filename of entries) {
       const stem = filename.replace(/\.js$/i, "").toLowerCase();
       try {
         const mod = loadSibling(path.join(relDir, filename));
+        const id = String(mod?.id || "").trim();
+        if (bundled.has(filename)) bundledIds.add(id);
+        else if (bundledIds.has(id)) continue; // A leftover file on disk never replaces a bundled command.
         this.registerCommandModule(mod, stem);
       } catch (err) {
         this.commandLoadErrors.set(stem, err?.message || String(err));

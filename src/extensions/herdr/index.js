@@ -227,7 +227,7 @@ function register(api) {
     run: runHerdrOpen,
     checkCallback: (checking) => {
       if (!agentsEnabled()) return false;
-      if (!checking) runHerdrOpen(plugin);
+      if (!checking) Promise.resolve().then(() => runHerdrOpen(plugin)).catch((err) => new api.obsidian.Notice(`Open in Herdr: ${err?.message || err}`, 6000));
       return true;
     },
   });
@@ -237,7 +237,7 @@ function register(api) {
     run: runHerdrComments,
     checkCallback: (checking) => {
       if (!agentsEnabled()) return false;
-      if (!checking) runHerdrComments(plugin);
+      if (!checking) Promise.resolve().then(() => runHerdrComments(plugin)).catch((err) => new api.obsidian.Notice(`Address comments in Herdr: ${err?.message || err}`, 6000));
       return true;
     },
   });
