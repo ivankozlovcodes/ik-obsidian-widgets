@@ -81,12 +81,13 @@ function createEmptySettings() {
     folders: { archive: [], skip: [] },
     owner: { username: "", words: [] },
     properties: emptyMap(PROPERTY_DEFS),
+    links: { hideUnresolved: false, keepFolderLinks: true },
   };
 }
 
 const CORE_TOP_KEYS = new Set([
   "kinds", "templates", "scratchpad", "daily", "wiki",
-  "taskSections", "priorities", "folders", "owner", "properties",
+  "taskSections", "priorities", "folders", "owner", "properties", "links",
 ]);
 
 function normStrList(arr, mapFn = (x) => x.trim()) {
@@ -127,6 +128,11 @@ function normalizeSettings(raw, extraSections = []) {
       base.owner.words = normStrList(raw.owner.words);
     }
     copyObj(raw.properties, base.properties, (s) => s.trim());
+    if (raw.links && typeof raw.links === "object") {
+      for (const k of Object.keys(base.links)) {
+        if (typeof raw.links[k] === "boolean") base.links[k] = raw.links[k];
+      }
+    }
   }
   for (const sec of extraSections || []) {
     if (typeof sec?.normalize === "function") sec.normalize(raw || {}, base);
@@ -799,6 +805,8 @@ function createSettingsModule(obsidian) {
         { id: "priorities", tab: "general", label: "Priorities", desc: "Order task priorities from highest to lowest.", val: (s.priorities || []).join(", ") },
         { id: "folders.archive", tab: "general", label: "Archive folders", desc: "Folders of finished work skipped by active widgets.", val: (s.folders.archive || []).join(", ") },
         { id: "folders.skip", tab: "general", label: "Skip folders", desc: "Scratch, trash, or helper folders ignored by widgets.", val: (s.folders.skip || []).join(", ") },
+        { id: "links.hideUnresolved", tab: "general", label: "Hide links to missing notes", desc: "Leave links that point to no note out of the [[ suggestions.", val: "" },
+        { id: "links.keepFolderLinks", tab: "general", label: "Keep folder links", desc: "Still suggest links that end in a slash and name an existing folder.", val: "" },
         { id: "tools.import", tab: "general", label: "Import from settings notes", desc: "Copy values from legacy _/settings/ notes in this vault.", val: "" },
         ...KIND_DEFS.map((d) => ({ id: `kinds.${d.key}`, tab: "kinds", label: d.label, desc: d.desc, val: s.kinds[d.key] })),
         ...TEMPLATE_DEFS.map((d) => ({ id: `templates.${d.key}`, tab: "templates", label: d.label, desc: d.desc, val: s.templates[d.key] })),
@@ -928,6 +936,21 @@ function createSettingsModule(obsidian) {
       new Setting(hostEl).setName("Folders to leave out").setHeading();
       this.renderFolderList(hostEl, "folders.archive", "Archive folders", "Folders of finished work skipped by active widgets.", s.folders.archive, "Add archive folder");
       this.renderFolderList(hostEl, "folders.skip", "Skip folders", "Scratch, trash, or helper folders ignored by widgets.", s.folders.skip, "Add skip folder");
+
+      new Setting(hostEl).setName("Link suggestions").setHeading();
+      const linkToggle = (key, name, desc) => {
+        const row = new Setting(hostEl).setName(name).setDesc(desc);
+        row.settingEl.dataset.ikwAnchor = `links.${key}`;
+        row.addToggle((toggle) =>
+          toggle.setValue(Boolean(s.links?.[key])).onChange(async (val) => {
+            this.plugin.settings.links = { ...this.plugin.settings.links, [key]: val };
+            await this.plugin.saveSettings();
+            this.refreshResetAllRow();
+          })
+        );
+      };
+      linkToggle("hideUnresolved", "Hide links to missing notes", "Leave links that point to no note out of the [[ suggestions.");
+      linkToggle("keepFolderLinks", "Keep folder links", "Still suggest links that end in a slash and name an existing folder.");
 
       new Setting(hostEl).setName("Vault tools").setHeading();
       const importRow = new Setting(hostEl)

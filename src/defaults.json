@@ -63,5 +63,9 @@
     "sources": "sources",
     "aliases": "aliases",
     "updated": "updated"
+  },
+  "links": {
+    "hideUnresolved": false,
+    "keepFolderLinks": true
   }
 }
