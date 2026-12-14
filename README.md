@@ -7,7 +7,7 @@ An Obsidian desktop plugin: widgets for tasks, projects and wiki notes that rend
 The plugin is not in the community catalog. Install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat):
 
 1. Install and enable BRAT.
-2. Run **BRAT: Plugins: Add a beta plugin for testing** and enter `ivankozlovcodes/obsidian-ik-widgets`.
+2. Run **BRAT: Plugins: Add a beta plugin for testing** and enter `ivankozlovcodes/ik-obsidian-widgets`.
 3. Enable **ik/widgets** and open its settings to pick the bases, templates and folders of the vault.
 
 BRAT keeps the plugin up to date from the releases of this repository.
