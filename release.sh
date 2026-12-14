@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Cuts a release: ./release.sh ["release notes"]
-# Builds main.js, runs the tests and the public-leak check, tags the version
-# from manifest.json and uploads main.js, manifest.json and styles.css.
-# Runs locally because the leak check needs a private deny list.
+# Cuts a release: ./release.sh
+# Builds main.js, runs the tests and the public-leak check, then tags the
+# version from manifest.json and pushes the tag. The release workflow
+# (.github/workflows/release.yml) builds again and publishes main.js,
+# manifest.json and styles.css. The leak check runs here because it needs a
+# private deny list.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,4 +27,4 @@ node test/run.mjs
 git push origin HEAD
 git tag "$VERSION"
 git push origin "$VERSION"
-gh release create "$VERSION" main.js manifest.json styles.css --title "$VERSION" --notes "${1:-See the commit log.}"
+echo "release: tag $VERSION pushed; the release workflow builds and publishes it"

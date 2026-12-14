@@ -37,4 +37,4 @@ Every folder `extensions/<name>/` with an `index.js` inside the installed plugin
 
 - Source lives in `src/`. `node build.mjs` writes `main.js` (one file, no dependencies).
 - `node test/run.mjs` runs the tests that need no Obsidian.
-- `./release.sh` builds, tests, tags the version in `manifest.json` and uploads the release assets. Bump `manifest.json` and `versions.json` first.
+- `./release.sh` builds, tests and pushes the tag of the version in `manifest.json`; the release workflow publishes the assets. Bump `manifest.json` and `versions.json` first.
