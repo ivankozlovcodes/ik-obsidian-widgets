@@ -27,6 +27,7 @@ Commands (command palette, prefix **ik/widgets**): New task, New project, New ar
 Settings worth knowing:
 
 - **Link suggestions**: hide links to missing notes from the `[[` suggestions, optionally keeping links to existing folders.
+- **Calendar sessions**: off by default; when enabled, adds **Create session** to the menu shown after dragging a time range on a TaskNotes Bases calendar view with property-based events on. Picks an open task, asks for a title, and creates a session note in the configured folder using the calendar view's start/end properties and the plugin's property-name and Tasks kind settings.
 - **Extensions**: the bundled Herdr extension (agent sessions) is off until enabled.
 
 ## Extensions

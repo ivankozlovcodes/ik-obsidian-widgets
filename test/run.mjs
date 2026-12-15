@@ -61,6 +61,7 @@ test("bundle contains every source module", () => {
     "settings.js",
     "insert.js",
     "links.js",
+    "sessions.js",
     "prompts.js",
     "command-utils.js",
     "commands/new-task.js",
@@ -161,6 +162,289 @@ test("herdr launcher builds prompt, tab name, and comment detection", () => {
   assert.equal(herdrLauncher.buildTabName("20-projects/x/tasks/(T) Fix bug.md", "comments"), "comments: Fix bug");
   assert.equal(herdrLauncher.hasOpenComments("hello %% ::user:: fix %%"), true);
   assert.equal(herdrLauncher.hasOpenComments("```\n%% ::user:: fix %%\n```"), false);
+});
+
+const sessions = require("../src/sessions.js");
+const settingsMod = require("../src/settings.js");
+
+test("sessions propName extracts property after last dot", () => {
+  assert.equal(sessions.propName("note.started"), "started");
+  assert.equal(sessions.propName("note.ended"), "ended");
+  assert.equal(sessions.propName("started"), "started");
+  assert.equal(sessions.propName("  note.custom_start  "), "custom_start");
+  assert.equal(sessions.propName(""), null);
+  assert.equal(sessions.propName(null), null);
+  assert.equal(sessions.propName("note."), null);
+});
+
+test("sessions buildSessionBaseName omits date by default, adds when enabled, strips illegal chars", () => {
+  const start = new Date(2026, 11, 15, 9, 5);
+  assert.equal(sessions.buildSessionBaseName("Review: PR #42 / [fix]", start), "Review PR 42 fix");
+  assert.equal(sessions.buildSessionBaseName("Review: PR #42", start, { datePrefix: false }), "Review PR 42");
+  assert.equal(sessions.buildSessionBaseName("Review: PR #42", start, { datePrefix: true }), "2026-12-15 Review PR 42");
+  assert.equal(sessions.buildSessionBaseName("///:::", start), "session");
+  assert.equal(sessions.buildSessionBaseName("..", start), "session");
+  assert.equal(sessions.buildSessionBaseName("", start, { datePrefix: true }), "2026-12-15 session");
+});
+
+test("sessions resolveSessionPath appends numeric suffix on collision", () => {
+  const taken = new Set(["sessions/Deep work.md", "sessions/Deep work 2.md"]);
+  const exists = (p) => taken.has(p);
+  assert.equal(sessions.resolveSessionPath("sessions", "Fresh", exists), "sessions/Fresh.md");
+  assert.equal(sessions.resolveSessionPath("sessions/", "Deep work", exists), "sessions/Deep work 3.md");
+  assert.equal(sessions.resolveSessionPath("", "Root note", () => false), "Root note.md");
+});
+
+test("sessions buildSessionFrontmatter formats YAML with default and custom properties", () => {
+  const start = new Date(2026, 11, 15, 9, 0);
+  const end = new Date(2026, 11, 15, 10, 30);
+  const now = new Date(2026, 11, 15, 12, 0);
+
+  const defaultOut = sessions.buildSessionFrontmatter({
+    start,
+    end,
+    startProp: "started",
+    endProp: "ended",
+    taskPath: "projects/alpha/tasks/(T) Fix bug.md",
+    project: "[[projects/alpha/alpha]]",
+    sessionType: "session",
+    now,
+  });
+  assert.equal(
+    defaultOut,
+    [
+      "---",
+      "type: session",
+      "started: 2026-12-15T09:00",
+      "ended: 2026-12-15T10:30",
+      'task: "[[projects/alpha/tasks/(T) Fix bug]]"',
+      'project: "[[projects/alpha/alpha]]"',
+      "created: 2026-12-15",
+      "creator: human",
+      'description: ""',
+      "---",
+      "",
+    ].join("\n")
+  );
+
+  const customOut = sessions.buildSessionFrontmatter({
+    start,
+    end,
+    startProp: "begin",
+    endProp: null,
+    taskPath: "tasks/One.md",
+    project: "",
+    sessionType: "work-block",
+    properties: { type: "kind", project: "proj", created: "date", description: "summary" },
+    now,
+  });
+  assert.ok(customOut.includes("kind: work-block\n"));
+  assert.ok(customOut.includes("begin: 2026-12-15T09:00\n"));
+  assert.ok(customOut.includes("ended: 2026-12-15T10:30\n"));
+  assert.ok(customOut.includes('proj: ""\n'));
+  assert.ok(customOut.includes("date: 2026-12-15\n"));
+  assert.ok(customOut.includes('summary: ""\n'));
+});
+
+test("sessions filterOpenTasks filters by type, closed statuses, and sorts by mtime", () => {
+  const files = [
+    { path: "a.md", stat: { mtime: 100 } },
+    { path: "b.md", stat: { mtime: 300 } },
+    { path: "c.md", stat: { mtime: 200 } },
+    { path: "d.md", stat: { mtime: 400 } },
+    { path: "e.md", stat: { mtime: 500 } },
+  ];
+  const fmMap = {
+    "a.md": { type: "task", status: "Todo" },
+    "b.md": { type: "task", status: "In Progress" },
+    "c.md": { type: "task", status: "done" },
+    "d.md": { type: "task", status: ["Cancelled"] },
+    "e.md": { type: "note", status: "Todo" },
+  };
+  const getFm = (f) => fmMap[f.path];
+
+  const withType = sessions.filterOpenTasks(files, getFm, {
+    requireType: true,
+    typeProp: "type",
+    taskType: "task",
+    statusProp: "status",
+    closedStatuses: ["Done", "Cancelled"],
+  });
+  assert.deepEqual(withType.map((f) => f.path), ["b.md", "a.md"]);
+
+  const fromKind = sessions.filterOpenTasks(files.slice(0, 4), getFm, {
+    requireType: false,
+    statusProp: "status",
+    closedStatuses: ["Done", "Cancelled"],
+  });
+  assert.deepEqual(fromKind.map((f) => f.path), ["b.md", "a.md"]);
+});
+
+test("sessions getOpenTasks reuses tasks kind when ok and falls back to taskType otherwise", () => {
+  const f1 = { path: "t1.md", basename: "(T) One", stat: { mtime: 20 } };
+  const f2 = { path: "t2.md", basename: "(T) Two", stat: { mtime: 10 } };
+  const f3 = { path: "note.md", basename: "Note", stat: { mtime: 30 } };
+  const fmMap = {
+    "t1.md": { status: "In Progress" },
+    "t2.md": { type: "task", status: "Todo" },
+    "note.md": { type: "note", status: "Todo" },
+  };
+  const makePlugin = (kindOk) => ({
+    app: {
+      vault: { getMarkdownFiles: () => [f1, f2, f3] },
+      metadataCache: { getFileCache: (f) => ({ frontmatter: fmMap[f.path] }) },
+    },
+    lib: {
+      kind: () => (kindOk ? { ok: true, files: () => [f1, f2] } : { ok: false, files: () => [] }),
+    },
+    settings: {
+      properties: { type: "type", status: "status" },
+      sessions: { taskType: "task", closedStatuses: ["Done", "Cancelled"] },
+    },
+  });
+
+  // With kind ok, f1 is included even without type: task.
+  assert.deepEqual(sessions.getOpenTasks(makePlugin(true)).map((f) => f.path), ["t1.md", "t2.md"]);
+  // Without kind ok, falls back to type === "task".
+  assert.deepEqual(sessions.getOpenTasks(makePlugin(false)).map((f) => f.path), ["t2.md"]);
+});
+
+test("sessions hook lifecycle installs on enable, adds menu item, and restores on disable", () => {
+  class FakeMenu {
+    constructor() { this.items = []; }
+    addItem(fn) {
+      const item = {
+        titleEl: { textContent: "" },
+        setTitle(t) { this.titleEl.textContent = t; return this; },
+        setIcon() { return this; },
+        onClick(cb) { this.cb = cb; return this; },
+      };
+      fn(item);
+      this.items.push(item);
+    }
+    showAtMouseEvent() { return "shown"; }
+  }
+  const origMenuShow = FakeMenu.prototype.showAtMouseEvent;
+
+  class FakeCalendarView {
+    constructor(viewOptions) { this.viewOptions = viewOptions; }
+    handleDateSelect() {
+      const m = new FakeMenu();
+      m.addItem((it) => it.setTitle("Create task"));
+      return m.showAtMouseEvent({});
+    }
+  }
+  const origSelect = FakeCalendarView.prototype.handleDateSelect;
+  const origFactory = (opts) => new FakeCalendarView(opts);
+  const registration = { factory: origFactory };
+
+  let rebuilt = 0;
+  const plugin = {
+    obsidian: { Menu: FakeMenu },
+    app: {
+      internalPlugins: {
+        getPluginById: (id) => (id === "bases" ? { instance: { registrations: { tasknotesCalendar: registration } } } : null),
+      },
+      workspace: {
+        onLayoutReady: (fn) => fn(),
+        iterateAllLeaves: (fn) =>
+          fn({
+            view: { containerEl: { querySelector: (s) => (s === ".advanced-calendar-view" ? {} : null) } },
+            rebuildView: () => { rebuilt += 1; },
+          }),
+      },
+    },
+    settings: { sessions: { enabled: false } },
+  };
+
+  // Off by default: factory untouched.
+  const ctrl = sessions.installCalendarSessions(plugin, { maxAttempts: 0 });
+  assert.equal(registration.factory, origFactory);
+  assert.equal(rebuilt, 0);
+
+  // Enable: hooks factory and rebuilds open calendar leaf.
+  plugin.settings.sessions.enabled = true;
+  ctrl.sync();
+  assert.notEqual(registration.factory, origFactory);
+  assert.equal(rebuilt, 1);
+
+  const view = registration.factory({
+    showPropertyBasedEvents: true,
+    startDateProperty: "note.started",
+    endDateProperty: "note.ended",
+  });
+  assert.notEqual(FakeCalendarView.prototype.handleDateSelect, origSelect);
+
+  // Time-range selection injects "Create session" and restores Menu.prototype.showAtMouseEvent.
+  view.handleDateSelect({
+    allDay: false,
+    start: new Date(2026, 11, 15, 9, 0),
+    end: new Date(2026, 11, 15, 10, 0),
+  });
+  assert.deepEqual(ctrl.getState().lastMenuTitles, ["Create task", "Create session"]);
+  assert.equal(FakeMenu.prototype.showAtMouseEvent, origMenuShow);
+
+  // All-day selection does not inject item.
+  ctrl.getState().lastMenuTitles = null;
+  view.handleDateSelect({
+    allDay: true,
+    start: new Date(2026, 11, 15, 0, 0),
+    end: new Date(2026, 11, 16, 0, 0),
+  });
+  assert.equal(ctrl.getState().lastMenuTitles, null);
+
+  // Disable restores original factory, prototype method, and menu method.
+  plugin.settings.sessions.enabled = false;
+  ctrl.sync();
+  assert.equal(registration.factory, origFactory);
+  assert.equal(FakeCalendarView.prototype.handleDateSelect, origSelect);
+  assert.equal(FakeMenu.prototype.showAtMouseEvent, origMenuShow);
+});
+
+test("sessions degrades silently when TaskNotes is absent with at most one debug log", () => {
+  const debugLogs = [];
+  const origDebug = console.debug;
+  console.debug = (...args) => debugLogs.push(args.join(" "));
+  try {
+    const plugin = {
+      obsidian: {},
+      app: {
+        internalPlugins: { getPluginById: () => null },
+        workspace: { onLayoutReady: (fn) => fn() },
+      },
+      settings: { sessions: { enabled: true } },
+    };
+    const ctrl = sessions.installCalendarSessions(plugin, { maxAttempts: 0 });
+    ctrl.hookFactory(0);
+    assert.equal(debugLogs.length, 1);
+    ctrl.unload();
+  } finally {
+    console.debug = origDebug;
+  }
+});
+
+test("settings normalizes sessions and rewrites sessions.folder on rename", () => {
+  const norm = settingsMod.normalizeSettings({
+    sessions: {
+      enabled: true,
+      folder: "/my-sessions/",
+      sessionType: " work ",
+      taskType: " todo ",
+      closedStatuses: ["Done", "  Archived  ", ""],
+      datePrefix: true,
+    },
+  });
+  assert.deepEqual(norm.sessions, {
+    enabled: true,
+    folder: "my-sessions",
+    sessionType: "work",
+    taskType: "todo",
+    closedStatuses: ["Done", "Archived"],
+    datePrefix: true,
+  });
+  const changed = settingsMod.applyRenameToSettings(norm, "my-sessions", "archive/sessions");
+  assert.equal(changed, true);
+  assert.equal(norm.sessions.folder, "archive/sessions");
 });
 
 let failed = 0;

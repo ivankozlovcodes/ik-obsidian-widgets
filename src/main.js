@@ -338,6 +338,9 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.addSettingTab(new this.settingsMod.IkWidgetsSettingTab(this.app, this));
     loadSibling("insert.js").registerInsertCommand(this, obsidian);
     this.register(loadSibling("links.js").installLinkSuggestionFilter(this));
+    const calendarSessions = loadSibling("sessions.js").installCalendarSessions(this);
+    this.calendarSessions = calendarSessions;
+    this.register(() => calendarSessions.unload());
 
     const mpWidget = this.widgets.get("meeting-prep");
     if (mpWidget && typeof mpWidget.createMeetingPrepExtras === "function") {
@@ -837,6 +840,7 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     }
     this.savePending = false;
     await this.saveData(this.settingsToSave());
+    if (this.calendarSessions) this.calendarSessions.sync();
     if (this.lib) this.lib.clearCaches();
     this.scheduleRefresh(true);
   }

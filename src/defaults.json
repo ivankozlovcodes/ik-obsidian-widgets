@@ -67,5 +67,16 @@
   "links": {
     "hideUnresolved": false,
     "keepFolderLinks": true
+  },
+  "sessions": {
+    "enabled": false,
+    "folder": "sessions",
+    "sessionType": "session",
+    "taskType": "task",
+    "closedStatuses": [
+      "Done",
+      "Cancelled"
+    ],
+    "datePrefix": false
   }
 }

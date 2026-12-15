@@ -82,12 +82,20 @@ function createEmptySettings() {
     owner: { username: "", words: [] },
     properties: emptyMap(PROPERTY_DEFS),
     links: { hideUnresolved: false, keepFolderLinks: true },
+    sessions: {
+      enabled: false,
+      folder: "",
+      sessionType: "",
+      taskType: "",
+      closedStatuses: [],
+      datePrefix: false,
+    },
   };
 }
 
 const CORE_TOP_KEYS = new Set([
   "kinds", "templates", "scratchpad", "daily", "wiki",
-  "taskSections", "priorities", "folders", "owner", "properties", "links",
+  "taskSections", "priorities", "folders", "owner", "properties", "links", "sessions",
 ]);
 
 function normStrList(arr, mapFn = (x) => x.trim()) {
@@ -133,6 +141,14 @@ function normalizeSettings(raw, extraSections = []) {
         if (typeof raw.links[k] === "boolean") base.links[k] = raw.links[k];
       }
     }
+    if (raw.sessions && typeof raw.sessions === "object") {
+      if (typeof raw.sessions.enabled === "boolean") base.sessions.enabled = raw.sessions.enabled;
+      if (typeof raw.sessions.folder === "string") base.sessions.folder = normRel(raw.sessions.folder);
+      if (typeof raw.sessions.sessionType === "string") base.sessions.sessionType = raw.sessions.sessionType.trim();
+      if (typeof raw.sessions.taskType === "string") base.sessions.taskType = raw.sessions.taskType.trim();
+      base.sessions.closedStatuses = normStrList(raw.sessions.closedStatuses);
+      if (typeof raw.sessions.datePrefix === "boolean") base.sessions.datePrefix = raw.sessions.datePrefix;
+    }
   }
   for (const sec of extraSections || []) {
     if (typeof sec?.normalize === "function") sec.normalize(raw || {}, base);
@@ -167,6 +183,7 @@ function applyRenameToSettings(settings, oldPath, newPath, extraSections = []) {
   }
   settings.folders.archive = settings.folders.archive.map(update);
   settings.folders.skip = settings.folders.skip.map(update);
+  if (settings.sessions) settings.sessions.folder = update(settings.sessions.folder);
   for (const sec of extraSections || []) {
     if (typeof sec?.applyRename === "function" && sec.applyRename(settings, oldPath, newPath, rewritePath)) {
       changed = true;
@@ -250,6 +267,9 @@ function countChangedFields(before, after, extraSections = []) {
   cmp(before.owner.words, after.owner.words);
   for (const k of new Set([...Object.keys(before.properties || {}), ...Object.keys(after.properties || {})])) {
     cmp(before.properties?.[k], after.properties?.[k]);
+  }
+  for (const k of ["enabled", "folder", "sessionType", "taskType", "closedStatuses", "datePrefix"]) {
+    cmp(before.sessions?.[k], after.sessions?.[k]);
   }
   for (const sec of extraSections || []) {
     if (typeof sec?.countChanged === "function") sec.countChanged(before, after, cmp);
@@ -807,6 +827,12 @@ function createSettingsModule(obsidian) {
         { id: "folders.skip", tab: "general", label: "Skip folders", desc: "Scratch, trash, or helper folders ignored by widgets.", val: (s.folders.skip || []).join(", ") },
         { id: "links.hideUnresolved", tab: "general", label: "Hide links to missing notes", desc: "Leave links that point to no note out of the [[ suggestions.", val: "" },
         { id: "links.keepFolderLinks", tab: "general", label: "Keep folder links", desc: "Still suggest links that end in a slash and name an existing folder.", val: "" },
+        { id: "sessions.enabled", tab: "general", label: "Create sessions from TaskNotes calendar", desc: "Add Create session to the menu shown when dragging a time range on a TaskNotes Bases calendar view.", val: "" },
+        { id: "sessions.folder", tab: "general", label: "Sessions folder", desc: "Folder where new session notes are created.", val: s.sessions?.folder || "" },
+        { id: "sessions.sessionType", tab: "general", label: "Session type", desc: "Value written to the type property of new session notes.", val: s.sessions?.sessionType || "" },
+        { id: "sessions.taskType", tab: "general", label: "Task type", desc: "Fallback type value used to find tasks when the Tasks kind base is not configured.", val: s.sessions?.taskType || "" },
+        { id: "sessions.closedStatuses", tab: "general", label: "Closed task statuses", desc: "Task statuses left out of the task picker, separated by commas.", val: (s.sessions?.closedStatuses || []).join(", ") },
+        { id: "sessions.datePrefix", tab: "general", label: "Prefix session note name with date", desc: "Start new session note names with YYYY-MM-DD.", val: "" },
         { id: "tools.import", tab: "general", label: "Import from settings notes", desc: "Copy values from legacy _/settings/ notes in this vault.", val: "" },
         ...KIND_DEFS.map((d) => ({ id: `kinds.${d.key}`, tab: "kinds", label: d.label, desc: d.desc, val: s.kinds[d.key] })),
         ...TEMPLATE_DEFS.map((d) => ({ id: `templates.${d.key}`, tab: "templates", label: d.label, desc: d.desc, val: s.templates[d.key] })),
@@ -951,6 +977,94 @@ function createSettingsModule(obsidian) {
       };
       linkToggle("hideUnresolved", "Hide links to missing notes", "Leave links that point to no note out of the [[ suggestions.");
       linkToggle("keepFolderLinks", "Keep folder links", "Still suggest links that end in a slash and name an existing folder.");
+
+      new Setting(hostEl).setName("Calendar sessions").setHeading();
+      const sessionToggle = (key, name, desc) => {
+        const row = new Setting(hostEl).setName(name).setDesc(desc);
+        row.settingEl.dataset.ikwAnchor = `sessions.${key}`;
+        row.addToggle((toggle) =>
+          toggle.setValue(Boolean(s.sessions?.[key])).onChange(async (val) => {
+            this.plugin.settings.sessions = { ...this.plugin.settings.sessions, [key]: val };
+            await this.plugin.saveSettings();
+            this.refreshResetAllRow();
+          })
+        );
+      };
+      sessionToggle(
+        "enabled",
+        "Create sessions from TaskNotes calendar",
+        "Add Create session to the menu shown when dragging a time range on a TaskNotes Bases calendar view."
+      );
+      const folderRow = new Setting(hostEl)
+        .setName("Sessions folder")
+        .setDesc("Folder where new session notes are created.");
+      folderRow.settingEl.dataset.ikwAnchor = "sessions.folder";
+      this.bindTextField(folderRow, {
+        getVal: () => s.sessions?.folder || "",
+        setVal: (v) => { s.sessions.folder = v; },
+        defaultPath: "sessions.folder",
+        normalize: normRel,
+        wide: true,
+        getSuggestions: () => this.listFolderPaths(),
+      });
+      this.renderTextRow(
+        hostEl,
+        "Session type",
+        "Value written to the type property of new session notes.",
+        () => s.sessions?.sessionType || "",
+        (v) => { s.sessions.sessionType = v; },
+        { defaultPath: "sessions.sessionType", anchorId: "sessions.sessionType" }
+      );
+      this.renderTextRow(
+        hostEl,
+        "Task type",
+        "Fallback type value used to find tasks when the Tasks kind base is not configured.",
+        () => s.sessions?.taskType || "",
+        (v) => { s.sessions.taskType = v; },
+        { defaultPath: "sessions.taskType", anchorId: "sessions.taskType" }
+      );
+      const closedRow = new Setting(hostEl)
+        .setName("Closed task statuses")
+        .setDesc("Task statuses left out of the task picker, separated by commas.");
+      closedRow.settingEl.dataset.ikwAnchor = "sessions.closedStatuses";
+      let closedText = null;
+      const closedDv = this.defaultOf("sessions.closedStatuses");
+      const closedDefCtrl = this.attachDefaultControls(
+        closedRow,
+        "sessions.closedStatuses",
+        () => s.sessions?.closedStatuses || [],
+        async (defVal) => {
+          s.sessions.closedStatuses = [...defVal];
+          if (closedText) closedText.setValue(defVal.join(", "));
+          await this.plugin.saveSettings();
+        }
+      );
+      closedRow.addText((text) => {
+        closedText = text;
+        text
+          .setPlaceholder(Array.isArray(closedDv) ? `Default: ${closedDv.join(", ")}` : "Done, Cancelled")
+          .setValue((s.sessions?.closedStatuses || []).join(", "));
+        text.inputEl.addClass("ikw-path-input");
+        text.onChange((val) => {
+          s.sessions.closedStatuses = val.split(",").map((w) => w.trim()).filter(Boolean);
+          this.plugin.saveSettingsDebounced();
+          closedDefCtrl.refresh();
+        });
+        text.inputEl.addEventListener("blur", async () => {
+          const parsed = text.getValue().split(",").map((w) => w.trim()).filter(Boolean);
+          if (Array.isArray(closedDv) && parsed.length === 0) {
+            s.sessions.closedStatuses = [...closedDv];
+            text.setValue(closedDv.join(", "));
+            await this.plugin.saveSettings();
+            closedDefCtrl.refresh();
+          }
+        });
+      });
+      sessionToggle(
+        "datePrefix",
+        "Prefix session note name with date",
+        "Start new session note names with YYYY-MM-DD. Off by default to keep calendar labels short."
+      );
 
       new Setting(hostEl).setName("Vault tools").setHeading();
       const importRow = new Setting(hostEl)
