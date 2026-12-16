@@ -61,7 +61,9 @@ test("bundle contains every source module", () => {
     "settings.js",
     "insert.js",
     "links.js",
+    "bases-hook.js",
     "sessions.js",
+    "kanban-sums.js",
     "prompts.js",
     "command-utils.js",
     "commands/new-task.js",
@@ -445,6 +447,257 @@ test("settings normalizes sessions and rewrites sessions.folder on rename", () =
   const changed = settingsMod.applyRenameToSettings(norm, "my-sessions", "archive/sessions");
   assert.equal(changed, true);
   assert.equal(norm.sessions.folder, "archive/sessions");
+});
+
+const kanbanSums = require("../src/kanban-sums.js");
+
+test("kanban-sums sums lane paths skipping missing, empty, boolean, and non-numeric values", () => {
+  const fm = {
+    "a.md": { est: 30 },
+    "b.md": { est: "45" },
+    "c.md": { est: "bad" },
+    "d.md": { est: null },
+    "e.md": { est: "" },
+    "f.md": { est: true },
+    "g.md": { est: 15.5 },
+    "h.md": {},
+  };
+  const paths = ["a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md", "missing.md"];
+  assert.equal(kanbanSums.sumLaneProperty(paths, "est", (p) => fm[p]), 90.5);
+  assert.equal(kanbanSums.sumLaneProperty([], "est", (p) => fm[p]), 0);
+});
+
+test("kanban-sums formats raw and hours sums", () => {
+  assert.equal(kanbanSums.formatLaneSum(0, false), "\u03A3 0");
+  assert.equal(kanbanSums.formatLaneSum(90, false), "\u03A3 90");
+  assert.equal(kanbanSums.formatLaneSum(90, true), "\u03A3 1.5h");
+  assert.equal(kanbanSums.formatLaneSum(45, true), "\u03A3 0.8h");
+  assert.equal(kanbanSums.formatLaneSum(120, true), "\u03A3 2h");
+});
+
+test("kanban-sums collects lane paths with and without swimlanes", () => {
+  const scopes = new Map([
+    ["Now", ["a.md", "b.md"]],
+    ["Next", ["c.md"]],
+  ]);
+  const plainView = {
+    swimLanePropertyId: null,
+    sortScopeTaskPaths: scopes,
+    getVisibleSortScopePaths: (key) => scopes.get(key) || [],
+  };
+  assert.deepEqual([...kanbanSums.collectLanePaths(plainView, "Now")], ["a.md", "b.md"]);
+  assert.deepEqual([...kanbanSums.collectLanePaths(plainView, "Done")], []);
+
+  const swimView = {
+    swimLanePropertyId: "note.priority",
+    sortScopeTaskPaths: new Map([
+      ["High::Now", ["a.md", "b.md"]],
+      ["Low::Now", ["b.md", "c.md"]],
+      ["High::Next", ["d.md"]],
+    ]),
+  };
+  assert.deepEqual([...kanbanSums.collectLanePaths(swimView, "Now")], ["a.md", "b.md", "c.md"]);
+  assert.deepEqual([...kanbanSums.collectLanePaths(swimView, "Next")], ["d.md"]);
+});
+
+test("kanban-sums readSumConfig opts in only when laneSumProperty is set", () => {
+  const makeView = (opts) => ({ config: { get: (k) => opts[k] } });
+  assert.equal(kanbanSums.readSumConfig(makeView({})), null);
+  assert.equal(kanbanSums.readSumConfig(makeView({ laneSumAsHours: true })), null);
+  assert.equal(kanbanSums.readSumConfig(makeView({ laneSumProperty: "note." })), null);
+  assert.deepEqual(kanbanSums.readSumConfig(makeView({ laneSumProperty: "note.est" })), {
+    prop: "est",
+    asHours: false,
+  });
+  assert.deepEqual(
+    kanbanSums.readSumConfig(makeView({ laneSumProperty: "note.est", laneSumAsHours: true })),
+    { prop: "est", asHours: true }
+  );
+  assert.deepEqual(
+    kanbanSums.readSumConfig(makeView({ laneSumProperty: "est", laneSumAsHours: "true" })),
+    { prop: "est", asHours: false }
+  );
+});
+
+test("kanban-sums lifecycle installs on enable, renders/updates sums, and restores on disable", () => {
+  const createdSpans = [];
+  const makeSpan = () => {
+    const el = {
+      dataset: {},
+      attrs: {},
+      textContent: "",
+      isConnected: true,
+      removed: false,
+      setText(t) { this.textContent = t; },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      remove() { this.isConnected = false; this.removed = true; },
+    };
+    createdSpans.push(el);
+    return el;
+  };
+  const makeHeader = () => {
+    const insertedAfter = [];
+    const countEl = {
+      insertAdjacentElement(pos, el) { insertedAfter.push([pos, el]); },
+    };
+    return {
+      insertedAfter,
+      querySelector: (sel) => (sel === ".kanban-view__column-count" ? countEl : null),
+      createSpan: (className) => {
+        assert.equal(className, kanbanSums.SUM_CLASS);
+        return makeSpan();
+      },
+    };
+  };
+
+  class FakeKanbanView {
+    constructor(opts, scopes) {
+      this.config = { get: (k) => opts[k] };
+      this.sortScopeTaskPaths = scopes;
+      this.swimLanePropertyId = null;
+      this.boardEl = {
+        querySelectorAll: (sel) => (sel === `.${kanbanSums.SUM_CLASS}` ? createdSpans.filter((s) => s.isConnected) : []),
+      };
+    }
+    getVisibleSortScopePaths(key) { return this.sortScopeTaskPaths.get(key) || []; }
+    renderColumnCount() { return "rendered"; }
+    updateColumnCountDisplay() { return "updated"; }
+  }
+  const origRender = FakeKanbanView.prototype.renderColumnCount;
+  const origUpdate = FakeKanbanView.prototype.updateColumnCountDisplay;
+  const origFactory = (opts, scopes) => new FakeKanbanView(opts, scopes);
+  const registration = { factory: origFactory };
+
+  const fm = {
+    "a.md": { est: 30 },
+    "b.md": { est: 60 },
+    "c.md": { est: 30 },
+  };
+  const fakeDoc = {
+    querySelectorAll: (sel) => (sel === `.${kanbanSums.SUM_CLASS}` ? createdSpans.filter((s) => s.isConnected) : []),
+  };
+  const queuedTimers = [];
+  let nextTimerId = 1;
+  let rebuilt = 0;
+  const plugin = {
+    app: {
+      internalPlugins: {
+        getPluginById: (id) => (id === "bases" ? { instance: { registrations: { tasknotesKanban: registration } } } : null),
+      },
+      metadataCache: { getCache: (p) => (fm[p] ? { frontmatter: fm[p] } : null) },
+      workspace: {
+        onLayoutReady: (fn) => fn(),
+        iterateAllLeaves: (fn) =>
+          fn({
+            view: { containerEl: { querySelector: (s) => (s.includes(".kanban-view__column") ? {} : null) } },
+            rebuildView: () => { rebuilt += 1; },
+          }),
+      },
+    },
+    settings: { kanban: { laneSums: false } },
+  };
+
+  // Off by default: factory untouched.
+  const ctrl = kanbanSums.installKanbanLaneSums(plugin, {
+    maxAttempts: 0,
+    document: fakeDoc,
+    setTimeout: (fn) => { const id = nextTimerId++; queuedTimers.push({ id, fn }); return id; },
+    clearTimeout: (id) => {
+      const idx = queuedTimers.findIndex((t) => t.id === id);
+      if (idx >= 0) queuedTimers.splice(idx, 1);
+    },
+  });
+  assert.equal(registration.factory, origFactory);
+  assert.equal(rebuilt, 0);
+
+  // Enable: wraps factory and rebuilds open kanban leaf.
+  plugin.settings.kanban.laneSums = true;
+  ctrl.sync();
+  assert.notEqual(registration.factory, origFactory);
+  assert.equal(rebuilt, 1);
+
+  // View without laneSumProperty does not add a span.
+  const optOutView = registration.factory({}, new Map([["Now", ["a.md"]]]));
+  assert.notEqual(FakeKanbanView.prototype.renderColumnCount, origRender);
+  assert.notEqual(FakeKanbanView.prototype.updateColumnCountDisplay, origUpdate);
+  const optOutHeader = makeHeader();
+  optOutView.renderColumnCount(optOutHeader, "Now", 1);
+  assert.equal(createdSpans.length, 0);
+
+  // View with laneSumProperty renders span after count, updates on deferred tick and updateColumnCountDisplay.
+  const scopes = new Map([["Now", []]]);
+  const optInView = registration.factory({ laneSumProperty: "note.est", laneSumAsHours: true }, scopes);
+  const header = makeHeader();
+  optInView.renderColumnCount(header, "Now", 2);
+  assert.equal(createdSpans.length, 1);
+  assert.equal(header.insertedAfter.length, 1);
+  assert.equal(header.insertedAfter[0][0], "afterend");
+  assert.equal(createdSpans[0].textContent, "\u03A3 0h");
+  assert.equal(createdSpans[0].attrs["aria-label"], "Sum of est");
+
+  // Simulate lane contents registered after header draw, then fire deferred timer.
+  scopes.set("Now", ["a.md", "b.md"]);
+  assert.equal(queuedTimers.length, 1);
+  queuedTimers.shift().fn();
+  assert.equal(createdSpans[0].textContent, "\u03A3 1.5h");
+
+  // Simulate card added and updateColumnCountDisplay called.
+  scopes.set("Now", ["a.md", "b.md", "c.md"]);
+  optInView.updateColumnCountDisplay("Now");
+  assert.equal(createdSpans[0].textContent, "\u03A3 2h");
+
+  // Disable restores factory, both prototype methods, and removes spans.
+  plugin.settings.kanban.laneSums = false;
+  ctrl.sync();
+  assert.equal(registration.factory, origFactory);
+  assert.equal(FakeKanbanView.prototype.renderColumnCount, origRender);
+  assert.equal(FakeKanbanView.prototype.updateColumnCountDisplay, origUpdate);
+  assert.equal(createdSpans[0].removed, true);
+  assert.equal(createdSpans[0].isConnected, false);
+});
+
+test("kanban-sums degrades silently when TaskNotes is absent or internals changed with at most one debug log", () => {
+  const debugLogs = [];
+  const origDebug = console.debug;
+  console.debug = (...args) => debugLogs.push(args.join(" "));
+  try {
+    const missingPlugin = {
+      app: {
+        internalPlugins: { getPluginById: () => null },
+        workspace: { onLayoutReady: (fn) => fn() },
+      },
+      settings: { kanban: { laneSums: true } },
+    };
+    const ctrl1 = kanbanSums.installKanbanLaneSums(missingPlugin, { maxAttempts: 0 });
+    ctrl1.hookFactory(0);
+    assert.equal(debugLogs.length, 1);
+    ctrl1.unload();
+
+    debugLogs.length = 0;
+    const reg = { factory: () => ({}) };
+    const changedPlugin = {
+      app: {
+        internalPlugins: {
+          getPluginById: (id) => (id === "bases" ? { instance: { registrations: { tasknotesKanban: reg } } } : null),
+        },
+        workspace: { onLayoutReady: (fn) => fn() },
+      },
+      settings: { kanban: { laneSums: true } },
+    };
+    const ctrl2 = kanbanSums.installKanbanLaneSums(changedPlugin, { maxAttempts: 0 });
+    reg.factory();
+    reg.factory();
+    assert.equal(debugLogs.length, 1);
+    ctrl2.unload();
+  } finally {
+    console.debug = origDebug;
+  }
+});
+
+test("settings normalizes kanban.laneSums with false default", () => {
+  assert.deepEqual(settingsMod.normalizeSettings({}).kanban, { laneSums: false });
+  assert.deepEqual(settingsMod.normalizeSettings({ kanban: { laneSums: true } }).kanban, { laneSums: true });
+  assert.deepEqual(settingsMod.normalizeSettings({ kanban: { laneSums: "yes" } }).kanban, { laneSums: false });
 });
 
 let failed = 0;

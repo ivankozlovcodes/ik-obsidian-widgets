@@ -705,3 +705,16 @@
   font-size: 0.82em;
   color: var(--text-muted);
 }
+
+/* --- TaskNotes kanban lane sums --- */
+
+.ikw-lane-sum {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

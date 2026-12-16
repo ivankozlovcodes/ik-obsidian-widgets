@@ -78,5 +78,8 @@
       "Cancelled"
     ],
     "datePrefix": false
+  },
+  "kanban": {
+    "laneSums": false
   }
 }

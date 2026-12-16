@@ -341,6 +341,9 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     const calendarSessions = loadSibling("sessions.js").installCalendarSessions(this);
     this.calendarSessions = calendarSessions;
     this.register(() => calendarSessions.unload());
+    const kanbanLaneSums = loadSibling("kanban-sums.js").installKanbanLaneSums(this);
+    this.kanbanLaneSums = kanbanLaneSums;
+    this.register(() => kanbanLaneSums.unload());
 
     const mpWidget = this.widgets.get("meeting-prep");
     if (mpWidget && typeof mpWidget.createMeetingPrepExtras === "function") {
@@ -841,6 +844,7 @@ class IkWidgetsPlugin extends obsidian.Plugin {
     this.savePending = false;
     await this.saveData(this.settingsToSave());
     if (this.calendarSessions) this.calendarSessions.sync();
+    if (this.kanbanLaneSums) this.kanbanLaneSums.sync();
     if (this.lib) this.lib.clearCaches();
     this.scheduleRefresh(true);
   }

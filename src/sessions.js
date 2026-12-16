@@ -2,11 +2,11 @@
 
 const { normRel } = require("./lib.js");
 const { notify, getPrompts, ensureFolder, normalizeStatusStr } = require("./command-utils.js");
+const { propName, createBasesViewHook } = require("./bases-hook.js");
 
 const VIEW_TYPE = "tasknotesCalendar";
 const MENU_TITLE = "Create session";
-const MAX_HOOK_ATTEMPTS = 20;
-const HOOK_RETRY_MS = 1500;
+const LEAF_SELECTOR = ".advanced-calendar-view";
 
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -16,15 +16,6 @@ function formatDay(date) {
 
 function formatStamp(date) {
   return `${formatDay(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-// "note.started" -> "started", matching TaskNotes' own property writes.
-function propName(id) {
-  const s = String(id || "").trim();
-  if (!s) return null;
-  if (!s.includes(".")) return s;
-  const last = s.split(".").pop();
-  return last ? last.trim() || null : null;
 }
 
 function cleanTitle(raw) {
@@ -141,34 +132,12 @@ function getOpenTasks(plugin) {
 }
 
 function installCalendarSessions(plugin, hookOpts = {}) {
-  const maxAttempts = Number.isInteger(hookOpts.maxAttempts) ? hookOpts.maxAttempts : MAX_HOOK_ATTEMPTS;
-  const retryMs = Number.isInteger(hookOpts.retryMs) ? hookOpts.retryMs : HOOK_RETRY_MS;
-  const schedule = typeof hookOpts.setTimeout === "function" ? hookOpts.setTimeout : setTimeout;
-  const cancel = typeof hookOpts.clearTimeout === "function" ? hookOpts.clearTimeout : clearTimeout;
-
   const state = {
-    unloaded: false,
-    retryTimer: null,
-    registration: null,
-    origFactory: null,
-    wrappedFactory: null,
     proto: null,
     origSelect: null,
     wrappedSelect: null,
     activeMenuPatch: null,
-    loggedDebug: false,
-    lastView: null,
     lastMenuTitles: null,
-  };
-
-  const isEnabled = () => !state.unloaded && Boolean(plugin.settings?.sessions?.enabled);
-
-  const logDebugOnce = (msg) => {
-    if (state.loggedDebug) return;
-    state.loggedDebug = true;
-    if (typeof console !== "undefined" && typeof console.debug === "function") {
-      console.debug(`[ik/widgets] calendar sessions: ${msg}`);
-    }
   };
 
   const restoreMenuShow = () => {
@@ -180,25 +149,7 @@ function installCalendarSessions(plugin, hookOpts = {}) {
     }
   };
 
-  const cancelRetry = () => {
-    if (state.retryTimer !== null) {
-      cancel(state.retryTimer);
-      state.retryTimer = null;
-    }
-  };
-
-  const rebuildCalendarLeaves = () => {
-    try {
-      plugin.app?.workspace?.iterateAllLeaves?.((leaf) => {
-        const el = leaf?.view?.containerEl;
-        if (el && typeof el.querySelector === "function" && el.querySelector(".advanced-calendar-view") && typeof leaf.rebuildView === "function") {
-          leaf.rebuildView();
-        }
-      });
-    } catch (err) {
-      logDebugOnce(`calendar leaf rebuild skipped: ${err?.message || err}`);
-    }
-  };
+  let hook;
 
   const createSession = async ({ start, end, startProp, endProp, task, title, now = new Date() }) => {
     const { app } = plugin;
@@ -266,20 +217,20 @@ function installCalendarSessions(plugin, hookOpts = {}) {
   };
 
   const patchPrototype = (proto) => {
-    if (!isEnabled()) return;
+    if (!hook.active()) return;
     if (!proto || typeof proto !== "object") {
-      logDebugOnce("tasknotesCalendar view prototype unavailable");
+      hook.logDebugOnce("tasknotesCalendar view prototype unavailable");
       return;
     }
     if (state.proto) return;
     if (typeof proto.handleDateSelect !== "function") {
-      logDebugOnce("tasknotesCalendar view has no handleDateSelect method");
+      hook.logDebugOnce("tasknotesCalendar view has no handleDateSelect method");
       return;
     }
 
     const origSelect = proto.handleDateSelect;
     const wrappedSelect = function (selection) {
-      if (!isEnabled()) {
+      if (!hook.active()) {
         return origSelect.call(this, selection);
       }
       const options = this?.viewOptions || {};
@@ -297,7 +248,7 @@ function installCalendarSessions(plugin, hookOpts = {}) {
       const menuProto = plugin.obsidian?.Menu?.prototype;
       const origShow = menuProto?.showAtMouseEvent;
       if (!menuProto || typeof origShow !== "function") {
-        logDebugOnce("Menu.prototype.showAtMouseEvent unavailable");
+        hook.logDebugOnce("Menu.prototype.showAtMouseEvent unavailable");
         return origSelect.call(this, selection);
       }
 
@@ -336,100 +287,36 @@ function installCalendarSessions(plugin, hookOpts = {}) {
     proto.handleDateSelect = wrappedSelect;
   };
 
-  const hookFactory = (attempt = 0) => {
-    state.retryTimer = null;
-    if (!isEnabled()) return;
-
-    const bases = plugin.app?.internalPlugins?.getPluginById?.("bases");
-    const registration = bases?.instance?.registrations?.[VIEW_TYPE];
-    if (!registration || typeof registration.factory !== "function") {
-      if (attempt < maxAttempts) {
-        state.retryTimer = schedule(() => hookFactory(attempt + 1), retryMs);
-      } else {
-        logDebugOnce("tasknotesCalendar registration not found");
-      }
-      return;
-    }
-
-    if (state.registration === registration && registration.factory === state.wrappedFactory) {
-      return;
-    }
-
-    const origFactory = registration.factory;
-    const wrappedFactory = function (...args) {
-      const view = origFactory.apply(this, args);
-      try {
-        if (view && typeof view === "object") {
-          state.lastView = view;
-          patchPrototype(Object.getPrototypeOf(view));
+  hook = createBasesViewHook({
+    plugin,
+    viewType: VIEW_TYPE,
+    label: "calendar sessions",
+    leafSelector: LEAF_SELECTOR,
+    isEnabled: () => Boolean(plugin.settings?.sessions?.enabled),
+    onView: (_view, proto) => patchPrototype(proto),
+    onDisable: () => {
+      restoreMenuShow();
+      if (state.proto && state.origSelect) {
+        if (state.proto.handleDateSelect === state.wrappedSelect) {
+          state.proto.handleDateSelect = state.origSelect;
         }
-      } catch (err) {
-        logDebugOnce(`failed to patch calendar view: ${err?.message || err}`);
+        state.proto = null;
+        state.origSelect = null;
+        state.wrappedSelect = null;
       }
-      return view;
-    };
+    },
+    hookOpts,
+    state,
+  });
 
-    state.registration = registration;
-    state.origFactory = origFactory;
-    state.wrappedFactory = wrappedFactory;
-    registration.factory = wrappedFactory;
-    rebuildCalendarLeaves();
-  };
-
-  const disable = () => {
-    cancelRetry();
-    restoreMenuShow();
-    if (state.registration && state.origFactory) {
-      if (state.registration.factory === state.wrappedFactory) {
-        state.registration.factory = state.origFactory;
-      }
-      state.registration = null;
-      state.origFactory = null;
-      state.wrappedFactory = null;
-    }
-    if (state.proto && state.origSelect) {
-      if (state.proto.handleDateSelect === state.wrappedSelect) {
-        state.proto.handleDateSelect = state.origSelect;
-      }
-      state.proto = null;
-      state.origSelect = null;
-      state.wrappedSelect = null;
-    }
-  };
-
-  const enable = () => {
-    if (!isEnabled()) return;
-    if (state.registration || state.retryTimer !== null) return;
-    state.loggedDebug = false;
-    if (typeof plugin.app?.workspace?.onLayoutReady === "function") {
-      plugin.app.workspace.onLayoutReady(() => {
-        if (isEnabled() && !state.registration && state.retryTimer === null) {
-          hookFactory(0);
-        }
-      });
-    } else {
-      hookFactory(0);
-    }
-  };
-
-  const sync = () => {
-    if (isEnabled()) enable();
-    else disable();
-  };
-
-  const unload = () => {
-    state.unloaded = true;
-    disable();
-  };
-
-  sync();
+  hook.sync();
 
   return {
-    sync,
-    enable,
-    disable,
-    unload,
-    hookFactory,
+    sync: hook.sync,
+    enable: hook.enable,
+    disable: hook.disable,
+    unload: hook.unload,
+    hookFactory: hook.hookFactory,
     patchPrototype,
     askAndCreate,
     createSession,

@@ -90,12 +90,13 @@ function createEmptySettings() {
       closedStatuses: [],
       datePrefix: false,
     },
+    kanban: { laneSums: false },
   };
 }
 
 const CORE_TOP_KEYS = new Set([
   "kinds", "templates", "scratchpad", "daily", "wiki",
-  "taskSections", "priorities", "folders", "owner", "properties", "links", "sessions",
+  "taskSections", "priorities", "folders", "owner", "properties", "links", "sessions", "kanban",
 ]);
 
 function normStrList(arr, mapFn = (x) => x.trim()) {
@@ -148,6 +149,9 @@ function normalizeSettings(raw, extraSections = []) {
       if (typeof raw.sessions.taskType === "string") base.sessions.taskType = raw.sessions.taskType.trim();
       base.sessions.closedStatuses = normStrList(raw.sessions.closedStatuses);
       if (typeof raw.sessions.datePrefix === "boolean") base.sessions.datePrefix = raw.sessions.datePrefix;
+    }
+    if (raw.kanban && typeof raw.kanban === "object") {
+      if (typeof raw.kanban.laneSums === "boolean") base.kanban.laneSums = raw.kanban.laneSums;
     }
   }
   for (const sec of extraSections || []) {
@@ -271,6 +275,7 @@ function countChangedFields(before, after, extraSections = []) {
   for (const k of ["enabled", "folder", "sessionType", "taskType", "closedStatuses", "datePrefix"]) {
     cmp(before.sessions?.[k], after.sessions?.[k]);
   }
+  cmp(before.kanban?.laneSums, after.kanban?.laneSums);
   for (const sec of extraSections || []) {
     if (typeof sec?.countChanged === "function") sec.countChanged(before, after, cmp);
   }
@@ -833,6 +838,7 @@ function createSettingsModule(obsidian) {
         { id: "sessions.taskType", tab: "general", label: "Task type", desc: "Fallback type value used to find tasks when the Tasks kind base is not configured.", val: s.sessions?.taskType || "" },
         { id: "sessions.closedStatuses", tab: "general", label: "Closed task statuses", desc: "Task statuses left out of the task picker, separated by commas.", val: (s.sessions?.closedStatuses || []).join(", ") },
         { id: "sessions.datePrefix", tab: "general", label: "Prefix session note name with date", desc: "Start new session note names with YYYY-MM-DD.", val: "" },
+        { id: "kanban.laneSums", tab: "general", label: "Show lane sums on TaskNotes kanban boards", desc: "Show a per-lane sum next to each column count on TaskNotes Bases kanban views that set laneSumProperty in their .base options.", val: "" },
         { id: "tools.import", tab: "general", label: "Import from settings notes", desc: "Copy values from legacy _/settings/ notes in this vault.", val: "" },
         ...KIND_DEFS.map((d) => ({ id: `kinds.${d.key}`, tab: "kinds", label: d.label, desc: d.desc, val: s.kinds[d.key] })),
         ...TEMPLATE_DEFS.map((d) => ({ id: `templates.${d.key}`, tab: "templates", label: d.label, desc: d.desc, val: s.templates[d.key] })),
@@ -1064,6 +1070,19 @@ function createSettingsModule(obsidian) {
         "datePrefix",
         "Prefix session note name with date",
         "Start new session note names with YYYY-MM-DD. Off by default to keep calendar labels short."
+      );
+
+      new Setting(hostEl).setName("TaskNotes boards").setHeading();
+      const laneSumsRow = new Setting(hostEl)
+        .setName("Show lane sums on TaskNotes kanban boards")
+        .setDesc("Show a per-lane sum next to each column count on TaskNotes Bases kanban views that set laneSumProperty (optional laneSumAsHours: true) in their .base options.");
+      laneSumsRow.settingEl.dataset.ikwAnchor = "kanban.laneSums";
+      laneSumsRow.addToggle((toggle) =>
+        toggle.setValue(Boolean(s.kanban?.laneSums)).onChange(async (val) => {
+          this.plugin.settings.kanban = { ...this.plugin.settings.kanban, laneSums: val };
+          await this.plugin.saveSettings();
+          this.refreshResetAllRow();
+        })
       );
 
       new Setting(hostEl).setName("Vault tools").setHeading();
