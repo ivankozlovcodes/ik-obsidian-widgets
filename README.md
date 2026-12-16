@@ -22,7 +22,7 @@ cockpit-header
 
 The first line names a widget; `key: value` lines below it set options. **ik/widgets: Insert widget** lists the widgets.
 
-Commands (command palette, prefix **ik/widgets**): New task, New project, New area, New resource, New issue, Jump to project or task, Archive project, Archive task. With the Herdr extension enabled: Open in Herdr, Address comments in Herdr.
+Commands (command palette, prefix **ik/widgets**): New task, New project, New area, New resource, New issue, Jump to project or task, Move task, Archive project, Archive task. With the Herdr extension enabled: Open in Herdr, Address comments in Herdr.
 
 Settings worth knowing:
 

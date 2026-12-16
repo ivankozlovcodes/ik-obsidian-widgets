@@ -72,6 +72,7 @@ test("bundle contains every source module", () => {
     "commands/new-resource.js",
     "commands/new-issue.js",
     "commands/jump.js",
+    "commands/move-task.js",
     "commands/archive-project.js",
     "commands/archive-task.js",
     "extensions/herdr/index.js",
@@ -111,6 +112,292 @@ test("archive-task extracts project slug from wikilink", () => {
   const roots = new Set(["20-projects", "projects"]);
   assert.equal(archiveTaskHelpers.extractProjectSlugFromLink("[[20-projects/alpha/alpha]]", roots), "alpha");
   assert.equal(archiveTaskHelpers.extractProjectSlugFromLink("[[10-areas/work/work]]", roots), "");
+});
+
+const moveTaskCmd = require("../src/commands/move-task.js");
+const moveTaskHelpers = moveTaskCmd._helpers;
+
+test("move-task resolves destination preserving nested task subpaths and handling outside tasks", () => {
+  const roots = new Set(["20-projects", "projects"]);
+  const target = moveTaskHelpers.makeProjectInfo({ path: "20-projects/beta/beta.md", basename: "beta" });
+  assert.equal(
+    moveTaskHelpers.resolveDestination(
+      { path: "20-projects/alpha/tasks/Fix bug.md", name: "Fix bug.md" },
+      target,
+      roots
+    ),
+    "20-projects/beta/tasks/Fix bug.md"
+  );
+  assert.equal(
+    moveTaskHelpers.resolveDestination(
+      { path: "20-projects/alpha/tasks/sub/Fix bug.md", name: "Fix bug.md" },
+      target,
+      roots
+    ),
+    "20-projects/beta/tasks/sub/Fix bug.md"
+  );
+  assert.equal(
+    moveTaskHelpers.resolveDestination({ path: "00-inbox/Fix bug.md", name: "Fix bug.md" }, target, roots),
+    "20-projects/beta/tasks/Fix bug.md"
+  );
+});
+
+test("move-task updates project scalar, TaskNotes projects list, or hybrid without clobbering non-project links", () => {
+  const roots = new Set(["20-projects"]);
+  const alpha = moveTaskHelpers.makeProjectInfo({ path: "20-projects/alpha/alpha.md", basename: "alpha" });
+  const beta = moveTaskHelpers.makeProjectInfo({ path: "20-projects/beta/beta.md", basename: "beta" });
+  const { isProjectLink } = moveTaskHelpers.buildProjectLinkMatchers([alpha, beta], roots, null, "");
+
+  // Standard scalar project field only.
+  const fmScalar = { project: "[[20-projects/alpha/alpha|alpha]]" };
+  moveTaskHelpers.updateProjectFrontmatter(fmScalar, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmScalar, { project: "[[20-projects/beta/beta]]" });
+
+  // TaskNotes projects list only (with non-project parent task preserved).
+  const fmList = {
+    projects: ["[[20-projects/alpha/tasks/Parent task]]", "[[20-projects/alpha/alpha]]"],
+  };
+  moveTaskHelpers.updateProjectFrontmatter(fmList, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmList, {
+    projects: ["[[20-projects/alpha/tasks/Parent task]]", "[[20-projects/beta/beta]]"],
+  });
+
+  // TaskNotes empty projects list inserts target.
+  const fmEmptyList = { projects: [] };
+  moveTaskHelpers.updateProjectFrontmatter(fmEmptyList, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmEmptyList, { projects: ["[[20-projects/beta/beta]]"] });
+
+  // Hybrid: project scalar + projects list holding only a parent task link -> projects untouched.
+  const fmHybridParent = {
+    project: "[[20-projects/alpha/alpha]]",
+    projects: ["[[20-projects/general/tasks/Parent]]"],
+  };
+  moveTaskHelpers.updateProjectFrontmatter(fmHybridParent, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmHybridParent, {
+    project: "[[20-projects/beta/beta]]",
+    projects: ["[[20-projects/general/tasks/Parent]]"],
+  });
+
+  // Hybrid: project scalar + projects list holding old project -> both updated.
+  const fmHybridBoth = {
+    project: "[[20-projects/alpha/alpha]]",
+    projects: ["[[20-projects/alpha/alpha]]"],
+  };
+  moveTaskHelpers.updateProjectFrontmatter(fmHybridBoth, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmHybridBoth, {
+    project: "[[20-projects/beta/beta]]",
+    projects: ["[[20-projects/beta/beta]]"],
+  });
+
+  // Neither field present -> sets project scalar.
+  const fmNeither = { type: "task" };
+  moveTaskHelpers.updateProjectFrontmatter(fmNeither, {
+    projectKey: "project",
+    projectsListKey: "projects",
+    targetLink: beta.link,
+    isProjectLink,
+  });
+  assert.deepEqual(fmNeither, { type: "task", project: "[[20-projects/beta/beta]]" });
+});
+
+test("move-task run moves open task in one prompt, renames before frontmatter, and handles collisions and TaskNotes", async () => {
+  function makeMockEnv({ files, fmByPath, activePath }) {
+    const fileMap = new Map();
+    const folders = new Set();
+    const ops = [];
+    for (const f of files) {
+      fileMap.set(f.path, f);
+      const parts = f.path.split("/").slice(0, -1);
+      let cur = "";
+      for (const seg of parts) {
+        cur = cur ? `${cur}/${seg}` : seg;
+        folders.add(cur);
+      }
+    }
+    const notices = [];
+    class FakeNotice {
+      constructor(msg) { notices.push(msg); }
+    }
+    const app = {
+      workspace: {
+        getActiveFile: () => (activePath ? fileMap.get(activePath) || null : null),
+      },
+      vault: {
+        getAbstractFileByPath: (p) => fileMap.get(p) || (folders.has(p) ? { path: p, children: [] } : null),
+        createFolder: async (p) => {
+          ops.push(["createFolder", p]);
+          folders.add(p);
+        },
+      },
+      metadataCache: {
+        getFileCache: (f) => (fmByPath[f.path] ? { frontmatter: fmByPath[f.path] } : null),
+      },
+      fileManager: {
+        renameFile: async (file, dest) => {
+          ops.push(["renameFile", file.path, dest]);
+          const oldPath = file.path;
+          fileMap.delete(oldPath);
+          fmByPath[dest] = fmByPath[oldPath];
+          delete fmByPath[oldPath];
+          file.path = dest;
+          fileMap.set(dest, file);
+        },
+        processFrontMatter: async (file, fn) => {
+          ops.push(["processFrontMatter", file.path]);
+          const fm = fmByPath[file.path] || (fmByPath[file.path] = {});
+          fn(fm);
+        },
+      },
+      plugins: { plugins: { tasknotes: { settings: { fieldMapping: { projects: "projects" } } } } },
+    };
+    const projectFiles = files.filter((f) => /^20-projects\/[^/]+\/[^/]+\.md$/.test(f.path));
+    const taskFiles = files.filter((f) => /\/tasks\/.*\.md$/.test(f.path));
+    const plugin = {
+      app,
+      obsidian: { Notice: FakeNotice },
+      lib: {
+        kind: (name) =>
+          name === "projects"
+            ? { ok: true, folder: () => "20-projects", folders: () => ["20-projects"], files: () => projectFiles }
+            : { ok: true, folder: () => "20-projects", folders: () => ["20-projects"], files: () => taskFiles },
+        map: {
+          folders: (k) => (k === "archive_folders" ? ["90-archives"] : []),
+          value: (k) => {
+            if (k === "frontmatter_keys") return { status: "status", project: "project", type: "type" };
+            if (k === "fm_project") return "project";
+            if (k === "fm_status") return "status";
+            if (k === "statuses") return [];
+            return null;
+          },
+        },
+      },
+    };
+    return { plugin, fmByPath, ops, notices };
+  }
+
+  // 1. Open task -> single prompt (target project only), excludes current project, renames then updates fm.
+  const task1 = { path: "20-projects/alpha/tasks/Move me.md", name: "Move me.md", basename: "Move me", extension: "md" };
+  const projA = { path: "20-projects/alpha/alpha.md", name: "alpha.md", basename: "alpha", extension: "md" };
+  const projB = { path: "20-projects/beta/beta.md", name: "beta.md", basename: "beta", extension: "md" };
+  const env1 = makeMockEnv({
+    files: [projA, projB, task1],
+    fmByPath: {
+      [projA.path]: { type: "project", status: "Active" },
+      [projB.path]: { type: "project", status: "Active" },
+      [task1.path]: { type: "task", status: "Todo", project: "[[20-projects/alpha/alpha]]" },
+    },
+    activePath: task1.path,
+  });
+  const promptCalls = [];
+  const res1 = await moveTaskCmd.run(env1.plugin, {
+    prompts: {
+      suggester: async (labels, values) => {
+        promptCalls.push(labels);
+        return values[0];
+      },
+    },
+  });
+  assert.deepEqual(promptCalls, [["beta"]]);
+  assert.equal(res1.path, "20-projects/beta/tasks/Move me.md");
+  assert.equal(env1.fmByPath["20-projects/beta/tasks/Move me.md"].project, "[[20-projects/beta/beta]]");
+  assert.deepEqual(env1.ops, [
+    ["createFolder", "20-projects/beta/tasks"],
+    ["renameFile", "20-projects/alpha/tasks/Move me.md", "20-projects/beta/tasks/Move me.md"],
+    ["processFrontMatter", "20-projects/beta/tasks/Move me.md"],
+  ]);
+
+  // 2. Mismatched task (folder alpha, frontmatter beta) -> offers beta and fixes folder + normalizes link.
+  const task2 = { path: "20-projects/alpha/tasks/Mismatched.md", name: "Mismatched.md", basename: "Mismatched", extension: "md" };
+  const env2 = makeMockEnv({
+    files: [projA, projB, task2],
+    fmByPath: {
+      [projA.path]: { type: "project", status: "Active" },
+      [projB.path]: { type: "project", status: "Active" },
+      [task2.path]: { type: "task", status: "Backlog", project: "[[20-projects/beta/beta|beta]]" },
+    },
+    activePath: task2.path,
+  });
+  const promptLabels2 = [];
+  await moveTaskCmd.run(env2.plugin, {
+    prompts: {
+      suggester: async (labels, values) => {
+        promptLabels2.push(labels);
+        return values.find((v) => v.slug === "beta");
+      },
+    },
+  });
+  assert.deepEqual(promptLabels2, [["alpha", "beta"]]);
+  assert.equal(task2.path, "20-projects/beta/tasks/Mismatched.md");
+  assert.equal(env2.fmByPath[task2.path].project, "[[20-projects/beta/beta]]");
+
+  // 3. Collision at destination -> refuses without moving or mutating frontmatter.
+  const task3 = { path: "20-projects/alpha/tasks/Dup.md", name: "Dup.md", basename: "Dup", extension: "md" };
+  const dupDest = { path: "20-projects/beta/tasks/Dup.md", name: "Dup.md", basename: "Dup", extension: "md" };
+  const env3 = makeMockEnv({
+    files: [projA, projB, task3, dupDest],
+    fmByPath: {
+      [projA.path]: { type: "project", status: "Active" },
+      [projB.path]: { type: "project", status: "Active" },
+      [task3.path]: { type: "task", status: "Todo", project: "[[20-projects/alpha/alpha]]" },
+      [dupDest.path]: { type: "task", status: "Todo", project: "[[20-projects/beta/beta]]" },
+    },
+    activePath: task3.path,
+  });
+  const res3 = await moveTaskCmd.run(env3.plugin, { variables: { projectPath: "beta" } });
+  assert.equal(res3, undefined);
+  assert.equal(env3.ops.length, 0);
+  assert.equal(task3.path, "20-projects/alpha/tasks/Dup.md");
+  assert.ok(env3.notices.some((n) => n.includes("already exists")));
+
+  // 4. TaskNotes projects list only + non-task active note -> prompts for task then project.
+  const task4 = { path: "20-projects/alpha/tasks/TN task.md", name: "TN task.md", basename: "TN task", extension: "md" };
+  const env4 = makeMockEnv({
+    files: [projA, projB, task4],
+    fmByPath: {
+      [projA.path]: { type: "project", status: "Active" },
+      [projB.path]: { type: "project", status: "Active" },
+      [task4.path]: { type: "task", status: "Todo", projects: ["[[20-projects/alpha/alpha]]"] },
+    },
+    activePath: projA.path,
+  });
+  let step = 0;
+  await moveTaskCmd.run(env4.plugin, {
+    prompts: {
+      suggester: async (_labels, values) => values[step++ === 0 ? 0 : 0],
+    },
+  });
+  assert.equal(step, 2);
+  assert.equal(task4.path, "20-projects/beta/tasks/TN task.md");
+  assert.deepEqual(env4.fmByPath[task4.path], {
+    type: "task",
+    status: "Todo",
+    projects: ["[[20-projects/beta/beta]]"],
+  });
 });
 
 const herdrLauncher = require("../src/extensions/herdr/launcher.js");
