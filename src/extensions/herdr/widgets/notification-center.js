@@ -270,16 +270,48 @@ module.exports = {
     const collectCommentThreads = async () => {
       const skipPrefixes = W.map.skipFolders().map((s) => s + "/");
       const threads = [];
+      const parseYamlFn = plugin?.obsidian?.parseYaml;
+      const sidecarsByNote = new Map();
+      if (typeof app.vault.getFiles === "function") {
+        for (const sf of app.vault.getFiles()) {
+          if (sf.path.endsWith(".md.review.yaml")) {
+            sidecarsByNote.set(sf.path.slice(0, -".review.yaml".length), sf);
+          }
+        }
+      }
 
       for (const f of app.vault.getMarkdownFiles()) {
         if (f.basename === "AGENTS" || skipPrefixes.some((p) => f.path.startsWith(p))) continue;
-        const mtime = f.stat?.mtime ?? 0;
+        const sidecar = sidecarsByNote.get(f.path) || null;
+        const noteMtime = f.stat?.mtime ?? 0;
+        const sidecarMtime = sidecar?.stat?.mtime ?? 0;
+        const mtime = Math.max(noteMtime, sidecarMtime);
         const cached = commentScanCache.get(f.path);
         let fileThreads;
-        if (cached && cached.mtime === mtime) {
+        if (cached && cached.noteMtime === noteMtime && cached.sidecarMtime === sidecarMtime) {
           fileThreads = cached.threads;
         } else {
           fileThreads = [];
+          if (sidecar && typeof W.openSidemarkThreads === "function") {
+            try {
+              const rawYaml = await app.vault.cachedRead(sidecar);
+              const parsed = W.openSidemarkThreads(rawYaml, parseYamlFn);
+              for (const th of parsed) {
+                if (th.messages.length < 2) continue;
+                const last = th.messages[th.messages.length - 1];
+                const hasHuman = th.messages.some((m) => !m.isAgent);
+                if (hasHuman && last.isAgent) {
+                  fileThreads.push({
+                    threadIdx: `sm:${th.id}`,
+                    reply: W.plain(last.text),
+                    ts: th.latestTs || sidecarMtime || mtime,
+                  });
+                }
+              }
+            } catch {
+              // Ignore unreadable sidecar.
+            }
+          }
           const content = await app.vault.cachedRead(f);
           if (content.includes("%%")) {
             const parsed = W.openCommentThreads(content);
@@ -289,17 +321,17 @@ module.exports = {
               const last = th.messages[th.messages.length - 1];
               const hasHuman = th.messages.some((m) => !m.isAgent);
               if (hasHuman && last.isAgent) {
-                fileThreads.push({ threadIdx: i, reply: W.plain(last.text) });
+                fileThreads.push({ threadIdx: i, reply: W.plain(last.text), ts: noteMtime });
               }
             }
           }
-          commentScanCache.set(f.path, { mtime, threads: fileThreads });
+          commentScanCache.set(f.path, { noteMtime, sidecarMtime, threads: fileThreads });
         }
         for (const th of fileThreads) {
           threads.push({
             file: f,
             threadIdx: th.threadIdx,
-            mtime,
+            mtime: th.ts || mtime,
             reply: th.reply,
           });
         }

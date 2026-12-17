@@ -4,6 +4,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
+const { openSidemarkThreads } = require("../../lib.js");
 
 const DEFAULT_SPACE_NAME = "pkm";
 const JOINED_MODEL_FLAG_RE = /^-[^=]+=\{model\}$/;
@@ -45,9 +46,11 @@ function execFileAsync(bin, args, opts = {}) {
   });
 }
 
-function hasOpenComments(markdown) {
+function hasOpenComments(markdown, sidecarYaml = "", parseYamlFn = null) {
   const clean = String(markdown || "").replace(/```[\s\S]*?```/g, "");
-  return /%%\s*::[^%\n]+::/.test(clean) || /<!--co:[^\n]*status:open\b/.test(clean);
+  if (/%%\s*::[^%\n]+::/.test(clean) || /<!--co:[^\n]*status:open\b/.test(clean)) return true;
+  if (sidecarYaml && openSidemarkThreads(sidecarYaml, parseYamlFn).length > 0) return true;
+  return false;
 }
 
 function extractProjectSlug(relPath, projectRoots) {
@@ -336,7 +339,7 @@ function buildPrompt({ relPath, mode, instruction, selection, prefix }) {
   const lead = String(prefix || "").trim();
   let body = lead ? `${lead} ${relPath}` : relPath;
   if (mode === "comments") {
-    body += " Read and address the open inline comments in this note following AGENTS.md.";
+    body += " Read and address the open review comments on this note (including its .review.yaml sidecar if present) following AGENTS.md.";
   } else if (instruction && instruction.trim()) {
     body += `\n\n${instruction.trim()}`;
   }
@@ -410,7 +413,16 @@ async function launchHerdr(plugin, vars = {}, opts = {}) {
       instruction = String(vars.prompt);
     } else {
       const content = await app.vault.cachedRead(file);
-      const commentHint = hasOpenComments(content) ? " (open comments detected)" : "";
+      let sidecarYaml = "";
+      const sidecarPath = `${file.path}.review.yaml`;
+      try {
+        if (await app.vault.adapter.exists(sidecarPath)) {
+          sidecarYaml = await app.vault.adapter.read(sidecarPath);
+        }
+      } catch {
+        // Ignore missing or unreadable sidecar.
+      }
+      const commentHint = hasOpenComments(content, sidecarYaml, obsidian?.parseYaml) ? " (open comments detected)" : "";
       const promptFn = opts.prompts?.launchOptions || promptLaunchOptions;
       const picked = await promptFn({
         app,

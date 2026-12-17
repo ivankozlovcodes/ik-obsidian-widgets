@@ -426,6 +426,209 @@ function findFencedBlocks(text) {
   return blocks;
 }
 
+function unescapeDoubleQuotedYaml(inner) {
+  let out = "";
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === "\\" && i + 1 < inner.length) {
+      const next = inner[++i];
+      if (next === "n") out += "\n";
+      else if (next === "r") out += "\r";
+      else if (next === "t") out += "\t";
+      else if (next === '"' || next === "\\" || next === "/") out += next;
+      else out += "\\" + next;
+    } else {
+      out += inner[i];
+    }
+  }
+  return out;
+}
+
+function parseSimpleYamlScalar(raw) {
+  const s = stripInlineYamlComment(raw);
+  if (!s || s === "null" || s === "~") return null;
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return unescapeDoubleQuotedYaml(s.slice(1, -1));
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
+  if (/^-?\d+$/.test(s)) return Number(s);
+  return s;
+}
+
+function parseSidemarkCommentsFallback(yamlText) {
+  const lines = String(yamlText ?? "").split(/\r?\n/);
+  const comments = [];
+  let inComments = false;
+  let listIndent = -1;
+  let itemIndent = -1;
+  let current = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = line.match(/^ */)[0].length;
+
+    if (!inComments) {
+      if (indent === 0 && /^comments:\s*(?:\[\s*\])?\s*(?:#.*)?$/.test(trimmed)) {
+        if (/\[\s*\]/.test(trimmed)) return [];
+        inComments = true;
+      }
+      continue;
+    }
+
+    if (indent === 0 && !trimmed.startsWith("-")) break;
+
+    if (trimmed.startsWith("-") && (listIndent === -1 || indent === listIndent)) {
+      listIndent = indent;
+      current = {};
+      comments.push(current);
+      const rest = trimmed.slice(1);
+      const leadSpaces = rest.match(/^ */)[0].length;
+      const afterDash = rest.trim();
+      itemIndent = indent + 1 + Math.max(1, leadSpaces);
+      if (afterDash) {
+        const kv = afterDash.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+        if (kv) {
+          const valRaw = kv[2].trim();
+          if (/^[|>][+-]?\d*$/.test(valRaw)) {
+            const folded = valRaw.startsWith(">");
+            const chomp = valRaw.includes("-") ? "-" : valRaw.includes("+") ? "+" : "";
+            const blockLines = [];
+            let blockIndent = -1;
+            while (i + 1 < lines.length) {
+              const nl = lines[i + 1];
+              if (nl.trim() === "") {
+                blockLines.push("");
+                i++;
+                continue;
+              }
+              const ni = nl.match(/^ */)[0].length;
+              if (ni <= itemIndent) break;
+              if (blockIndent === -1) blockIndent = ni;
+              blockLines.push(nl.slice(Math.min(ni, blockIndent)));
+              i++;
+            }
+            let joined = folded ? blockLines.join(" ").replace(/\s+/g, " ") : blockLines.join("\n");
+            if (chomp !== "+") joined = joined.replace(/\n+$/, "");
+            current[kv[1]] = joined;
+          } else {
+            current[kv[1]] = parseSimpleYamlScalar(valRaw);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!current || indent < itemIndent) continue;
+    if (indent > itemIndent) continue;
+
+    const kv = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1];
+    const valRaw = kv[2].trim();
+    if (/^[|>][+-]?\d*$/.test(valRaw)) {
+      const folded = valRaw.startsWith(">");
+      const chomp = valRaw.includes("-") ? "-" : valRaw.includes("+") ? "+" : "";
+      const blockLines = [];
+      let blockIndent = -1;
+      while (i + 1 < lines.length) {
+        const nl = lines[i + 1];
+        if (nl.trim() === "") {
+          blockLines.push("");
+          i++;
+          continue;
+        }
+        const ni = nl.match(/^ */)[0].length;
+        if (ni <= itemIndent) break;
+        if (blockIndent === -1) blockIndent = ni;
+        blockLines.push(nl.slice(Math.min(ni, blockIndent)));
+        i++;
+      }
+      let joined = folded ? blockLines.join(" ").replace(/\s+/g, " ") : blockLines.join("\n");
+      if (chomp !== "+") joined = joined.replace(/\n+$/, "");
+      current[key] = joined;
+    } else if (valRaw !== "") {
+      current[key] = parseSimpleYamlScalar(valRaw);
+    }
+  }
+  return comments;
+}
+
+function openSidemarkThreads(yamlText, parseYamlFn = null) {
+  const raw = String(yamlText ?? "");
+  if (!raw.trim()) return [];
+  let comments = [];
+  if (typeof parseYamlFn === "function") {
+    try {
+      const doc = parseYamlFn(raw);
+      if (doc && Array.isArray(doc.comments)) comments = doc.comments;
+    } catch {
+      return [];
+    }
+  } else {
+    comments = parseSidemarkCommentsFallback(raw);
+  }
+  if (!Array.isArray(comments) || comments.length === 0) return [];
+
+  const valid = comments.filter((c) => c && typeof c === "object" && typeof c.id === "string" && c.id.trim());
+  const byId = new Map(valid.map((c, idx) => [c.id, { c, idx }]));
+  const rootOf = (c) => {
+    let cur = c;
+    const seen = new Set();
+    while (cur && typeof cur.reply_to === "string" && cur.reply_to && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      const parent = byId.get(cur.reply_to)?.c;
+      if (!parent) break;
+      cur = parent;
+    }
+    return cur;
+  };
+
+  const groups = new Map();
+  for (const { c, idx } of byId.values()) {
+    const root = rootOf(c);
+    if (!groups.has(root.id)) groups.set(root.id, { root, entries: [] });
+    groups.get(root.id).entries.push({ c, idx });
+  }
+
+  const threads = [];
+  for (const { root, entries } of groups.values()) {
+    if (root.resolved === true) continue;
+    entries.sort((a, b) => {
+      if (a.c === root && b.c !== root) return -1;
+      if (b.c === root && a.c !== root) return 1;
+      const ta = String(a.c.timestamp ?? "");
+      const tb = String(b.c.timestamp ?? "");
+      if (ta !== tb) return ta.localeCompare(tb);
+      return a.idx - b.idx;
+    });
+    const messages = entries.map(({ c }) => {
+      const author = String(c.author ?? "").trim();
+      return {
+        author,
+        isAgent: /^[0-9a-f]{8}$/i.test(author),
+        text: String(c.text ?? "").trim(),
+        timestamp: String(c.timestamp ?? ""),
+      };
+    });
+    const last = messages[messages.length - 1];
+    let latestTs = 0;
+    for (const m of messages) {
+      const parsedTs = m.timestamp ? Date.parse(m.timestamp) : NaN;
+      if (Number.isFinite(parsedTs) && parsedTs > latestTs) latestTs = parsedTs;
+    }
+    threads.push({
+      id: root.id,
+      line: Number.isFinite(Number(root.line)) ? Number(root.line) : 0,
+      messages,
+      lastAuthor: last?.author ?? "",
+      needsReply: Boolean(last && !last.isAgent),
+      latestTs,
+    });
+  }
+  return threads;
+}
+
 function openCommentThreads(text) {
   const lines = String(text ?? "").split(/\r?\n/);
   const threads = [];
@@ -1772,6 +1975,7 @@ function createLib(plugin) {
     projectSlugOf,
     personRefs,
     openCommentThreads,
+    openSidemarkThreads,
     tasksInScope,
     taskInfo,
     openTasks,
@@ -1803,6 +2007,7 @@ module.exports = {
   truncate,
   findFencedBlocks,
   openCommentThreads,
+  openSidemarkThreads,
   KIND_LABELS,
   PORTABLE_KIND_KEYS,
 };

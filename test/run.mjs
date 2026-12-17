@@ -445,12 +445,68 @@ test("herdr launcher plans local, remote, and new spaces", () => {
 test("herdr launcher builds prompt, tab name, and comment detection", () => {
   assert.equal(
     herdrLauncher.buildPrompt({ relPath: "a/b.md", mode: "comments", prefix: "/pkm" }),
-    "/pkm a/b.md Read and address the open inline comments in this note following AGENTS.md."
+    "/pkm a/b.md Read and address the open review comments on this note (including its .review.yaml sidecar if present) following AGENTS.md."
   );
   assert.equal(herdrLauncher.buildTabName("20-projects/x/tasks/(T) Fix bug.md", "open"), "Fix bug");
   assert.equal(herdrLauncher.buildTabName("20-projects/x/tasks/(T) Fix bug.md", "comments"), "comments: Fix bug");
   assert.equal(herdrLauncher.hasOpenComments("hello %% ::user:: fix %%"), true);
   assert.equal(herdrLauncher.hasOpenComments("```\n%% ::user:: fix %%\n```"), false);
+  const openSidecar = [
+    'mrsf_version: "1.0"',
+    "document: a/b.md",
+    "comments:",
+    "  - id: c1",
+    "    author: alice",
+    '    timestamp: "2026-12-16T10:00:00Z"',
+    "    text: Please clarify this.",
+    "    resolved: false",
+  ].join("\n");
+  const resolvedSidecar = openSidecar.replace("resolved: false", "resolved: true");
+  assert.equal(herdrLauncher.hasOpenComments("plain prose", openSidecar), true);
+  assert.equal(herdrLauncher.hasOpenComments("plain prose", resolvedSidecar), false);
+});
+
+test("openSidemarkThreads parses open threads, reply chains, block scalars, and resolved roots", () => {
+  const { openSidemarkThreads } = require("../src/lib.js");
+  const yaml = [
+    'mrsf_version: "1.0"',
+    "document: notes/example.md",
+    "comments:",
+    "  - id: r1",
+    "    author: alice",
+    '    timestamp: "2026-12-16T10:00:00Z"',
+    "    text: |",
+    "      First line",
+    "      Second line",
+    "    resolved: false",
+    "    line: 12",
+    "  - id: r1-a",
+    "    reply_to: r1",
+    "    author: a1b2c3d4",
+    '    timestamp: "2026-12-16T10:05:00Z"',
+    '    text: "Handled with [[notes/ref]]"',
+    "  - id: r2",
+    "    author: alice",
+    '    timestamp: "2026-12-16T11:00:00Z"',
+    "    text: Done item",
+    "    resolved: true",
+    "  - id: r3",
+    "    author: alice",
+    '    timestamp: "2026-12-16T12:00:00Z"',
+    "    text: Unanswered question",
+    "    resolved: false",
+  ].join("\n");
+  const threads = openSidemarkThreads(yaml);
+  assert.equal(threads.length, 2);
+  assert.equal(threads[0].id, "r1");
+  assert.equal(threads[0].line, 12);
+  assert.equal(threads[0].messages.length, 2);
+  assert.equal(threads[0].messages[0].text, "First line\nSecond line");
+  assert.equal(threads[0].messages[0].isAgent, false);
+  assert.equal(threads[0].messages[1].isAgent, true);
+  assert.equal(threads[0].needsReply, false);
+  assert.equal(threads[1].id, "r3");
+  assert.equal(threads[1].needsReply, true);
 });
 
 const sessions = require("../src/sessions.js");
